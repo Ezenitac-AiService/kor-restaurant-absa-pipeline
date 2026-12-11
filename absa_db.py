@@ -201,7 +201,8 @@ def init_db(db_path: str = DEFAULT_DB_PATH) -> None:
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(reviews)").fetchall()}
             if "selection_source" not in cols:
                 conn.execute(
-                    "ALTER TABLE reviews ADD COLUMN selection_source TEXT NOT NULL DEFAULT 'random'"
+                    "ALTER TABLE reviews ADD COLUMN selection_source TEXT NOT NULL DEFAULT 'random' "
+                    "CHECK (selection_source IN ('random', 'prioritized', 'unselected'))"
                 )
                 conn.execute(
                     "UPDATE reviews SET selection_source = 'prioritized' WHERE priority_score > 1.0"

@@ -69,6 +69,7 @@ classDiagram
 2. **2단계: 테스트셋 대표성 편향 방지 & 희소 클래스 층화 분할**
    - 단순 `train_test_split()`을 쓰면 합성 리뷰나 불만 단서로 우선선별된 리뷰(`prioritized`)가 검증/테스트셋에 섞여 **대표성 편향(Representativeness Bias)**을 일으킵니다.
    - `split_train_val_test_safe()`는 먼저 `unbiased_real`(`random` 실데이터만)과 `train_only`를 분리한 뒤, `unbiased_real`만 희소 `(속성, 라벨)` 키 기반 층화 분할(`min_count >= 4` 병합 및 소규모 비층화 폴백)로 70/15/15로 나눕니다.
+   - 만약 `random` 실데이터가 `10건` 미만이면 전체 레코드 폴백으로 전환하면서 `[WARNING]`을 출력해 `prioritized`/`unselected`/합성 데이터가 평가셋에 섞일 수 있음을 알립니다. (또한 반복 배치 시 선행 우선선별에 의한 잔여 풀 편향 한계가 있으므로 대규모 평가 시 초기 평가셋 사전 고정을 권장합니다.)
 3. **3단계: Multi-Head 모델 얹기**
    - 속성마다 BERT 모델을 6개 학습하면 VRAM과 시간이 6배로 듭니다.
    - 대신 인코더의 `[CLS]` 벡터(768차원) 1개를 뽑아 6개의 `nn.Linear(768, 4)` 헤드에 동시에 통과시킵니다.

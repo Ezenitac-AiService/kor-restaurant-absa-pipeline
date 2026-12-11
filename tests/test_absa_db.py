@@ -330,6 +330,11 @@ class TestAbsaDb(unittest.TestCase):
             }
             self.assertEqual(rows["r_rand"], "random")
             self.assertEqual(rows["r_prio"], "prioritized")
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO reviews (review_id, place_id, text, text_hash, selection_source, first_seen_at, updated_at) "
+                    "VALUES ('r_bad', 'p1', '테스트', 'h3', 'invalid_src', '2026-01-01', '2026-01-01')"
+                )
         finally:
             conn.close()
 
@@ -426,6 +431,24 @@ class TestAbsaDb(unittest.TestCase):
         te_neg = sum(1 for r in te if r["labels"]["taste"] == "negative")
         self.assertGreaterEqual(va_neg, 1)
         self.assertGreaterEqual(te_neg, 1)
+
+    def test_split_warns_when_unbiased_lt_10(self) -> None:
+        import contextlib
+        import io
+
+        records = [
+            {
+                "review_id": f"prio_{i}",
+                "selection_source": "prioritized",
+                "labels": _sample_labels("positive"),
+            }
+            for i in range(10)
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            tr, va, te = split_train_val_test_safe(records, seed=42)
+        self.assertEqual(len(tr) + len(va) + len(te), 10)
+        self.assertIn("[WARNING]", buf.getvalue())
 
 
 if __name__ == "__main__":

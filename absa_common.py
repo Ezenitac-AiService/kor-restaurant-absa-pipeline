@@ -326,6 +326,10 @@ def split_train_val_test_safe(
         train_base = [p[0] for p in train_pairs]
     else:
         # Fallback if dataset has too few unbiased rows
+        print(
+            f"[WARNING] Only {len(unbiased_real)} unbiased 'random' records (< 10); "
+            "falling back to splitting all records (prioritized/unselected/synthetic may enter val/test)."
+        )
         train_base, temp_recs = train_test_split(
             records, test_size=0.3, random_state=seed
         )

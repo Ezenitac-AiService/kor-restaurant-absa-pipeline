@@ -65,6 +65,7 @@ uv run 05_prioritize_and_augment.py --mode augment --db data/absa.db --target-pe
 ## 6. 자주 하는 실수 & FAQ
 - **Q. 왜 `prioritized` 배치는 검증/테스트셋에서 제외하나요?**
   - 불만 단서(`NEGATIVE_MIXED_CUES`)로 60%를 의도적으로 뽑아낸 데이터이므로, 평가셋에 들어가면 실제 서비스 분포와 달라지는 **테스트셋 대표성 편향(Representativeness Bias)**을 일으키기 때문입니다. (반면 학습 완료 후 평가셋을 매번 다시 나누어 학습 데이터가 섞이는 것은 **데이터 누수(Data Leakage)**입니다.)
+  - **알려진 한계**: `06` 반복 배치에서 매 회차 `random` 40%를 "아직 미라벨링된 잔여 풀"에서 뽑으면, 앞선 60% 우선선별이 불만 리뷰를 먼저 가져간 탓에 이후 회차의 `random` 표본은 모집단보다 부정·복합 비율이 낮아질 수 있습니다. 엄밀한 벤치마크가 필요할 때는 1차 배치 전에 전체 리뷰에서 초기 평가 전용 표본을 한 번에 분리·고정해 두는 방식을 권장합니다.
 
 ---
 이전: [4단계 (`04_budget_analysis.md`)](04_budget_analysis.md) | 다음: [6단계: 목표 달성 자동 루프 (`06_collect_until_target.md`)](06_collect_until_target.md)

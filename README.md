@@ -55,20 +55,20 @@ flowchart TD
 
 ## 3. MVP 실증 및 9대 관점 감사 성과
 
-실제 실증 환경(RTX 3060 12GB, `5,829`건 리뷰 / `1,652`건 라벨 / `31`개 매장) 기준 검증 결과는 [audit_report.md](outputs/audit/audit_report.md)에서 확인할 수 있습니다.
+실제 실증 환경(RTX 3060 12GB, 정제 후 `5,505`건 리뷰 / `2,541`건 유효 라벨 / `31`개 분석 매장) 기준 검증 결과는 [audit_report.md](outputs/audit/audit_report.md)에서 확인할 수 있습니다.
 
 | 평가 항목 | 검증 결과 |
 |-----------|-----------|
-| **핵심 분류 성능 (`02_train_electra.py`)** | 실데이터 홀드아웃(`248건`, 희소 클래스 층화) **4클래스 Macro-F1 `0.6974`**, **Balanced Accuracy `79.08%`** (참고: 평균 정확도 `94.83%`) |
-| **데이터 정합성 (`Consistency`/`Conflict`)** | `schema_v=2`, 외래키 오류 `0건`, 요약 집계 불일치 `0건`, 합성 데이터 DB 유입 `0건`, 분할 누수 `0건` |
-| **추론 가속비 (`Efficiency`)** | Stage 1 LLM (`2.0s/건`, 1건씩 순차) 대비 Stage 3 KcELECTRA (`376.69건/s`, `batch_size=64`) **약 753.4배 가속** |
-| **실행 가치 (`Value`)** | 분석 매장 `25/31곳 (80.7%)`에서 부정/복합 개선 신호 포착 |
+| **핵심 분류 성능 (`02_train_electra.py`)** | 실데이터 홀드아웃(`287건`, `random` 전용·층화 분할) **4클래스 Macro-F1 `0.5425`**, **Balanced Accuracy `65.51%`** (참고: 평균 정확도 `95.06%`) |
+| **데이터 정합성 (`Consistency`/`Conflict`)** | `schema_v=2`, 단문(`10자 미만`) `0건`, 외래키 오류 `0건`, 요약 집계 불일치 `0건`, 합성 데이터 DB 유입 `0건`, 분할 누수 `0건` |
+| **추론 가속비 (`Efficiency`)** | Stage 1 LLM (`2.0s/건`, 1건씩 순차) 대비 Stage 3 KcELECTRA (`424.81건/s`, `batch_size=64`) **약 849.6배 가속** |
+| **실행 가치 (`Value`)** | 분석 매장 `27/31곳 (87.1%)`에서 부정/복합 개선 신호 포착 |
 
 > [!NOTE]
 > **성능 수치 해석 시 반드시 알아야 할 3가지 단서 (Caveats)**
-> 1. **실버 라벨(Silver Label) & 레거시 데이터 단서**: 테스트 정답은 사람이 직접 단 골드 라벨이 아니라 `Gemma 4 12B QAT`가 생성한 자동 라벨이므로 "교사 LLM과 학생 ELECTRA의 일치도"에 가깝습니다. 또한 위 `1,652건` 실증 DB는 초기 JSONL 파일에서 이관된 레거시 데이터(`prio_yield.mode = retrospective_cue_fallback`)여서 과거 우선선별 이력이 남아 있지 않아 전량 `random`으로 분류된 상태의 측정치입니다. (신규 수집·선별 DB에서는 `selection_source="prioritized"`/`"unselected"`가 검증·테스트셋에서 제외됩니다.)
-> 2. **다수 클래스(`not_mentioned`) 착시 & 희소 표본**: 전체 정확도 `94.83%`는 대부분 `not_mentioned`를 맞힌 결과입니다. 실제 서비스에 중요한 `negative`/`mixed` 클래스는 테스트셋(`248건`) 내 표본 수가 속성당 **`negative 2~4건`, `mixed 0~5건`**으로 적으므로, 미등장 클래스(F1=0)까지 포함한 **4클래스 전체 `Macro-F1` (`0.6974`)**과 **`Balanced Accuracy` (`79.08%`)**를 중심으로 해석해야 합니다. (참고: `02_train_electra.py`는 우선선별 배치를 학습 중 제외하는 것이 아니라 **학습셋(`Train`)에는 포함하고 검증·테스트셋(`Val`/`Test`)에서만 제외**합니다. 또한 과거 비층화 `0.6066`과의 차이는 테스트셋 구성 변경 때문이므로 모델 성능 향상으로 직접 비교하면 안 되며, `06` 반복 배치 루프에서는 선행 배치가 불만 리뷰를 먼저 가져간 뒤 남은 풀에서 후속 `random` 40%를 뽑기 때문에 반복할수록 평가셋의 부정·복합 비율이 줄어드는 알려진 한계가 있습니다.)
-> 3. **비교 조건이 다른 가속비**: `753.4배` 가속은 LLM이 1건씩 순차(Sequential) 추론한 속도와 ELECTRA가 64건씩 묶어(Batch=64) 추론한 속도를 비교한 수치입니다.
+> 1. **실버 라벨(Silver Label) & 혼합 이력 단서**: 테스트 정답은 사람이 직접 단 골드 라벨이 아니라 `Gemma 4 12B QAT`가 생성한 자동 라벨이므로 "교사 LLM과 학생 ELECTRA의 일치도"에 가깝습니다. 또한 `2,541건` 라벨 중 초기 `1,487건`은 레거시 이관분(`random`), 신규 `1,054건`은 `60:40` 추적(`tracked_priority_score`: `prioritized=632`, `random=422`)이 적용되어 `prioritized` `632건`은 검증·테스트셋에서 엄격히 제외되었습니다.
+> 2. **다수 클래스(`not_mentioned`) 착시 & 희소 표본**: 전체 정확도 `95.06%`는 대부분 `not_mentioned`를 맞힌 결과입니다. 실제 서비스에 중요한 `negative`/`mixed` 클래스는 테스트셋(`287건`) 내 표본 수가 속성당 **`negative 1~2건`, `mixed 0~3건`**으로 매우 적으므로, 미등장 클래스(F1=0)까지 포함한 **4클래스 전체 `Macro-F1` (`0.5425`)**과 **`Balanced Accuracy` (`65.51%`)**를 중심으로 해석해야 합니다. (참고: `02_train_electra.py`는 우선선별 배치를 학습 중 제외하는 것이 아니라 **학습셋(`Train`)에는 포함하고 검증·테스트셋(`Val`/`Test`)에서만 제외**합니다. 또한 `06` 반복 배치 루프에서는 선행 배치가 불만 리뷰를 먼저 가져간 뒤 남은 풀에서 후속 `random` 40%를 뽑기 때문에 반복할수록 평가셋의 부정·복합 비율이 줄어드는 알려진 한계가 있습니다.)
+> 3. **비교 조건이 다른 가속비**: `849.6배` 가속은 LLM이 1건씩 순차(Sequential) 추론한 속도와 ELECTRA가 64건씩 묶어(Batch=64) 추론한 속도를 비교한 수치입니다.
 
 ---
 
@@ -95,14 +95,14 @@ uv run playwright install chromium
 ollama list
 ```
 
-### 가상 샘플(`data/sample_reviews.csv`)로 전체 파이프라인 완주하기
+### 가상 샘플(`data/sample_reviews.csv`, 300건)로 전체 파이프라인 완주하기
 ```bash
-# 1) 가상 샘플 60건을 SQLite(data/absa.db)에 적재
+# 1) 가상 샘플 300건을 SQLite(data/absa.db)에 적재
 uv run migrate_to_sqlite.py --sample-csv data/sample_reviews.csv
 
-# 2) 60:40 우선순위 배치 마킹 + Gemma 4 초기 라벨링 (팀 서버)
-uv run 05_prioritize_and_augment.py --mode prioritize --db data/absa.db --target-total 60
-uv run 01_label_ollama.py --db data/absa.db --limit 60
+# 2) 60:40 우선순위 배치 마킹 + Gemma 4 초기 라벨링 (팀 서버, 60건 또는 300건 선택)
+uv run 05_prioritize_and_augment.py --mode prioritize --db data/absa.db --target-total 300
+uv run 01_label_ollama.py --db data/absa.db --limit 300
 
 # 3) 데이터 분포 진단 및 KcELECTRA 파인튜닝
 uv run 04_budget_analysis.py --db data/absa.db --mode diagnose --min-per-class 10
@@ -117,8 +117,9 @@ uv run python -m unittest discover -s tests -v
 ```
 
 > [!TIP]
-> **60건 샘플 빠른 시작 시 예상되는 정상 결과**
-> - `--target-total 60`은 무작위 40%(`24건`)와 우선선별 60%(`36건`)로 나뉩니다. 검증·테스트셋은 무작위 `24건`에서만 분할되므로 각 약 **`4건`**(`Val 4건`, `Test 4건`)에 불과해 지표가 크게 흔들립니다. 이는 오류가 아니라 소규모 샘플 실습에서의 **정상 동작**입니다. (조금 더 안정적인 분포를 원하면 `--random-ratio 0.5` 이상을 권장합니다.)
+> **가상 샘플 빠른 시작 시 예상되는 정상 결과 (`300건` vs `60건` 배치)**
+> - `--target-total 300`(기본 권장) 실행 시 무작위 40%(`120건`)와 우선선별 60%(`180건`)로 나뉘어 **`Val 18건`, `Test 18건`**이 확보되며, `04_budget_analysis.py`의 `pilot-ready` 경계(`300건`)까지 실습할 수 있습니다.
+> - 시간을 아끼려 `--target-total 60`만 라벨링하면 무작위 `24건`에서 분할되어 `Val 4건`, `Test 4건`에 불과해 지표가 크게 흔들릴 수 있습니다(정상 동작).
 
 ---
 

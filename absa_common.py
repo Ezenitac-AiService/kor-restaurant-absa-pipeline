@@ -63,7 +63,7 @@ def set_seed(seed: int = 42) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    # GPU가 사용 가능하면 첫 번째 CUDA 장치 이름과 VRAM 용량을 출력하고 반환합니다.
+    # GPU가 사용 가능하면 모든 CUDA 장치의 난수 시드도 함께 고정합니다.
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
@@ -83,6 +83,15 @@ def get_compute_device() -> torch.device:
         return device
     print("[WARNING] CUDA GPU not detected. Falling back to CPU execution.")
     return torch.device("cpu")
+
+
+# [정밀도 판정] Ampere(SM 8.0, 예: RTX 3060) 이상 GPU에서만 네이티브 bfloat16을 활성화합니다.
+def supports_native_bf16(device: torch.device) -> bool:
+    """Return True only on CUDA devices with native Ampere+ (SM >= 8.0) bfloat16 support."""
+    if device.type != "cuda":
+        return False
+    major, _ = torch.cuda.get_device_capability(device)
+    return major >= 8 and torch.cuda.is_bf16_supported()
 
 
 # [입력 로더] CSV 또는 JSONL 리뷰 파일을 읽어 빈 본문과 중복을 제거해 반환합니다.

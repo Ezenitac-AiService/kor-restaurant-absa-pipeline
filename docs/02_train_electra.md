@@ -57,7 +57,7 @@ flowchart LR
    - 매 배치마다 6개 속성의 `CrossEntropyLoss`를 각각 구해 평균(`loss = sum(...) / 6`)내어 역전파합니다.
    - RTX 3060(Ampere, Compute Capability 8.6)에서는 `torch.bfloat16` AMP로 속도와 메모리를 절약합니다.
 3. **3단계: 최적 체크포인트 저장 및 오답 분석**
-   - `outputs/model/best_electra_absa.pt`와 `model_config.json`, `test_report.json`을 저장하고, 마지막에 테스트셋 오답 예시 5건을 출력합니다.
+   - `outputs/model/best_electra_absa.pt`와 `model_config.json`, `split_ids.json`, `eval_report.json`을 저장하고, 마지막에 테스트셋 오답 예시 5건을 출력합니다.
 
 ---
 

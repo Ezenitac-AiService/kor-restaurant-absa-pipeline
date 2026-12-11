@@ -120,6 +120,21 @@ class TestAuditMvp(unittest.TestCase):
         finally:
             ro.close()
 
+    def test_audit_conflicts_detects_persisted_split_overlap(self) -> None:
+        model_dir = os.path.join(self.tmp.name, "model_overlap")
+        os.makedirs(model_dir, exist_ok=True)
+        with open(os.path.join(model_dir, "split_ids.json"), "w", encoding="utf-8") as f:
+            json.dump({"seed": 42, "train": ["r1"], "val": ["r1"], "test": ["r2", "missing_id"]}, f)
+
+        ro = audit_mvp.get_readonly_connection(self.db_path)
+        try:
+            conf = audit_mvp.audit_conflicts(ro, model_dir=model_dir)
+            self.assertTrue(conf["split_ids_persisted"])
+            self.assertGreater(conf["split_overlap"], 0)
+            self.assertGreater(conf["split_missing_in_db"], 0)
+        finally:
+            ro.close()
+
 
 if __name__ == "__main__":
     unittest.main()

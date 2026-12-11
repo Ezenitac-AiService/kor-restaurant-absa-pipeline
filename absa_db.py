@@ -18,11 +18,11 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from absa_common import ASPECTS, LABELS, mask_pii
 
 DEFAULT_DB_PATH = "data/absa.db"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _VALID_LABELS_SQL = "('not_mentioned', 'positive', 'negative', 'mixed')"
 
-# 5개 테이블(schema_meta, restaurants, reviews, review_labels, analysis_runs, review_predictions)과 2개 뷰 정의
+# 6개 테이블(schema_meta, restaurants, reviews, review_labels, analysis_runs, review_predictions)과 2개 뷰 정의
 SCHEMA_DDL = f"""
 CREATE TABLE IF NOT EXISTS schema_meta (
     version INTEGER PRIMARY KEY,
@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     sort_order TEXT DEFAULT '',
     voted_keywords_json TEXT DEFAULT '[]',
     priority_score REAL NOT NULL DEFAULT 0.0,
+    selection_source TEXT NOT NULL DEFAULT 'random',
     first_seen_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (place_id) REFERENCES restaurants(place_id) ON DELETE RESTRICT
@@ -181,7 +182,6 @@ def get_connection(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
     # 최대 30초까지 잠금 대기를 허용해 동시 접근 시 즉시 실패하지 않도록 합니다.
     conn = sqlite3.connect(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
-    # 먼저 모든 대기 리뷰 점수를 0.0으로 초기화해 이전 배치 잔여 점수를 지웁니다.
     conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA synchronous = NORMAL;")
     # SQLite는 연결마다 외래키 검사가 기본 OFF이므로 매번 명시적으로 ON 설정합니다.
@@ -190,19 +190,27 @@ def get_connection(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
     return conn
 
 
-# [초기화] 테이블·인덱스·뷰(v_pending_reviews, v_latest_predictions)와 schema_meta 버전(1)을 생성합니다.
+# [초기화] 테이블·인덱스·뷰(v_pending_reviews, v_latest_predictions)와 schema_meta 버전(2)을 생성합니다.
 def init_db(db_path: str = DEFAULT_DB_PATH) -> None:
     """Initialize SQLite schema, indexes, views, and schema_meta version row."""
     with get_connection(db_path) as conn:
         # 아직 테이블이 없으면 전체 스키마·인덱스·뷰를 한 번에 생성합니다.
         conn.executescript(SCHEMA_DDL)
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(reviews)").fetchall()}
+        if "selection_source" not in cols:
+            conn.execute(
+                "ALTER TABLE reviews ADD COLUMN selection_source TEXT NOT NULL DEFAULT 'random'"
+            )
+            conn.execute(
+                "UPDATE reviews SET selection_source = 'prioritized' WHERE priority_score > 1.0"
+            )
         conn.execute(
             """
             INSERT INTO schema_meta (version, description, applied_at)
             VALUES (?, ?, ?)
             ON CONFLICT(version) DO NOTHING
             """,
-            (SCHEMA_VERSION, "Initial ABSA structured SQLite store", utc_now_iso()),
+            (SCHEMA_VERSION, "Added reviews.selection_source for leakage-free split tracking", utc_now_iso()),
         )
 
 
@@ -583,10 +591,13 @@ def update_priority_scores(conn: sqlite3.Connection, scores: Dict[str, float]) -
         )
         if not scores:
             return 0
-        # 선별된 배치에 양수 priority_score를 한 트랜잭션으로 일괄 기록합니다.
+        # 선별된 배치에 양수 priority_score와 selection_source('prioritized' 또는 'random')를 일괄 기록합니다.
         conn.executemany(
-            "UPDATE reviews SET priority_score = ? WHERE review_id = ?",
-            [(float(score), rid) for rid, score in scores.items()],
+            "UPDATE reviews SET priority_score = ?, selection_source = ? WHERE review_id = ?",
+            [
+                (float(score), "prioritized" if float(score) > 1.0 else "random", rid)
+                for rid, score in scores.items()
+            ],
         )
     return len(scores)
 
@@ -666,7 +677,7 @@ def get_labeled_reviews(
     rows = conn.execute(
         f"""
         SELECT
-            r.review_id, r.place_id, rest.restaurant_name, r.text,
+            r.review_id, r.place_id, rest.restaurant_name, r.text, r.selection_source,
             rl.taste, rl.portion, rl.price, rl.cleanliness, rl.atmosphere, rl.kindness,
             rl.model_name, rl.label_source, rl.is_stale, rl.labeled_at
         FROM review_labels rl
@@ -684,6 +695,7 @@ def get_labeled_reviews(
                 "place_id": r["place_id"],
                 "restaurant_name": r["restaurant_name"],
                 "text": r["text"],
+                "selection_source": r["selection_source"],
                 "labels": {a: r[a] for a in ASPECTS},
                 "model": r["model_name"],
                 "label_source": r["label_source"],

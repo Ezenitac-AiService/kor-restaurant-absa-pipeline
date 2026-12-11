@@ -37,8 +37,15 @@ from absa_common import (
     load_labeled_jsonl,
     set_seed,
     split_train_val_test_safe,
+    supports_native_bf16,
 )
-from absa_db import DEFAULT_DB_PATH, compute_text_hash, get_labeled_reviews, get_predictions_for_run
+from absa_db import (
+    DEFAULT_DB_PATH,
+    SCHEMA_VERSION,
+    compute_text_hash,
+    get_labeled_reviews,
+    get_predictions_for_run,
+)
 
 NEGATIVE_MIXED_CUES = (
     "아쉽",
@@ -161,7 +168,7 @@ def audit_consistency(conn: sqlite3.Connection, analysis_dir: str) -> Dict[str, 
                     details.append(f"{rest_name}.{a} counts mismatch")
 
     passed = (
-        schema_version == 1
+        schema_version == SCHEMA_VERSION
         and fk_violations == 0
         and enum_violations == 0
         and summary_mismatches == 0
@@ -293,7 +300,11 @@ def audit_errors(conn: sqlite3.Connection, model_dir: str) -> Dict[str, Any]:
 
 
 # [4. 충돌] DB 내 합성 데이터 유입 여부, 중복 ID, stale 해시 불일치, 분할 누수를 점검합니다.
-def audit_conflicts(conn: sqlite3.Connection, seed: int = 42) -> Dict[str, Any]:
+def audit_conflicts(
+    conn: sqlite3.Connection,
+    model_dir: str = "outputs/model",
+    seed: int = 42,
+) -> Dict[str, Any]:
     """Check synthetic isolation in DB, duplicate IDs, stale hash mismatches, and split overlap."""
     # 학습 전용 합성 리뷰(syn_)가 실데이터 DB에 섞여 들어갔는지 확인합니다.
     synthetic_in_db = int(
@@ -322,8 +333,19 @@ def audit_conflicts(conn: sqlite3.Connection, seed: int = 42) -> Dict[str, Any]:
     )
 
     real_labels = get_labeled_reviews(conn, include_stale=False)
+    db_ids = {str(r["review_id"]) for r in real_labels}
+    split_ids_path = os.path.join(model_dir, "split_ids.json")
+    split_ids_persisted = os.path.exists(split_ids_path)
     split_overlap = 0
-    if len(real_labels) >= 10:
+    split_missing_in_db = 0
+    if split_ids_persisted:
+        saved = load_json(split_ids_path)
+        tr_ids = {str(x) for x in saved.get("train", [])}
+        va_ids = {str(x) for x in saved.get("val", [])}
+        te_ids = {str(x) for x in saved.get("test", [])}
+        split_overlap = len(tr_ids & va_ids) + len(tr_ids & te_ids) + len(va_ids & te_ids)
+        split_missing_in_db = len((tr_ids | va_ids | te_ids) - db_ids)
+    elif len(real_labels) >= 10:
         tr, va, te = split_train_val_test_safe(real_labels, seed=seed)
         tr_ids = {r["review_id"] for r in tr}
         va_ids = {r["review_id"] for r in va}
@@ -334,7 +356,9 @@ def audit_conflicts(conn: sqlite3.Connection, seed: int = 42) -> Dict[str, Any]:
         "synthetic_in_db": synthetic_in_db,
         "duplicate_ids": dup_rest + dup_rev,
         "stale_hash_mismatches": stale_hash_mismatches,
+        "split_ids_persisted": split_ids_persisted,
         "split_overlap": split_overlap,
+        "split_missing_in_db": split_missing_in_db,
     }
 
 
@@ -362,14 +386,23 @@ def audit_performance(
     if len(real_labels) < 10:
         return {"skipped": True, "reason": "insufficient labeled reviews"}, {}
 
-    # 02_train_electra.py와 동일한 seed=42 실데이터 홀드아웃 테스트셋을 복원합니다.
-    _, _, test_recs = split_train_val_test_safe(real_labels, seed=seed)
+    # split_ids.json이 있으면 학습 시점과 완전히 동일한 테스트셋 ID를 우선 사용하고, 없으면 seed 기반 분할로 폴백합니다.
+    split_ids_path = os.path.join(model_dir, "split_ids.json")
+    if os.path.exists(split_ids_path):
+        saved_splits = load_json(split_ids_path)
+        saved_test_ids = set(str(x) for x in saved_splits.get("test", []))
+        by_id = {str(r["review_id"]): r for r in real_labels}
+        test_recs = [by_id[rid] for rid in saved_splits.get("test", []) if str(rid) in by_id]
+        if not test_recs and saved_test_ids:
+            return {"skipped": True, "reason": "persisted test_ids not found in DB"}, {}
+    else:
+        _, _, test_recs = split_train_val_test_safe(real_labels, seed=seed)
     if not test_recs:
         return {"skipped": True, "reason": "empty test split"}, {}
 
     set_seed(seed)
     device = get_compute_device()
-    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    use_bf16 = supports_native_bf16(device)
     model_name = config["model_name"]
     max_len = int(config["max_len"])
 
@@ -813,34 +846,49 @@ def audit_learning_difficulty(
             borderline_nm_vs_pos += int(cm[0][1]) + int(cm[1][0])
 
     code_complexity = _analyze_code_complexity(pipeline_dir)
-    # 훈련생 교안 관점에서 성능 x 2026.12 최신성 x 학습 난이도의 3자 절충 평가를 생성합니다.
+    per_script = code_complexity.get("per_script", {})
+    loc_00 = per_script.get("00_collect_naver.py", {}).get("loc", "?")
+    flags_00 = per_script.get("00_collect_naver.py", {}).get("cli_flags", "?")
+    loc_db = per_script.get("absa_db.py", {}).get("loc", "?")
+    loc_01 = per_script.get("01_label_ollama.py", {}).get("loc", "?")
+    loc_02 = per_script.get("02_train_electra.py", {}).get("loc", "?")
+    loc_03 = per_script.get("03_analyze_reviews.py", {}).get("loc", "?")
+    if perf.get("skipped"):
+        perf_summary = "Eval skipped (checkpoint or test split missing)"
+    else:
+        acc_pct = perf.get("overall_mean_accuracy", 0.0) * 100.0
+        f1_val = perf.get("overall_mean_macro_f1", 0.0)
+        rps_val = perf.get("electra_reviews_per_sec", 0.0)
+        perf_summary = f"Real-only Holdout ({acc_pct:.2f}% Acc, {f1_val:.4f} Macro-F1, {rps_val:.1f} rev/s)"
+
+    # 훈련생 교안 관점에서 성능 x 2026.12 최신성 x 학습 난이도의 3자 절충 평가를 동적으로 생성합니다.
     tradeoff_matrix = [
         {
             "stage": "00_collect_naver.py",
             "performance": "High (filter-chip + API interception)",
             "currency_2026": "High (Playwright network interception)",
-            "trainee_difficulty": "High (889 LOC, 22+ CLI flags, async-like Playwright listeners)",
+            "trainee_difficulty": f"High ({loc_00} LOC, {flags_00} CLI flags, async-like Playwright listeners)",
             "verdict": "Exceeds curriculum ceiling — consider splitting/simplifying for lab exercises",
         },
         {
             "stage": "absa_db.py + migrate",
             "performance": "High (WAL, UPSERT, staleness tracking)",
             "currency_2026": "High (SQLite 3.53 WAL, no heavy ORM)",
-            "trainee_difficulty": "Medium-High (911 LOC repository, but pure stdlib sqlite3)",
+            "trainee_difficulty": f"Medium-High ({loc_db} LOC repository, but pure stdlib sqlite3)",
             "verdict": "Acceptable as instructor-provided storage module; trainees learn SQLite patterns",
         },
         {
             "stage": "01_label_ollama.py",
             "performance": "High (Gemma 4 12B QAT + structured JSON)",
             "currency_2026": "High (local QAT LLM + fallback)",
-            "trainee_difficulty": "Low-Medium (282 LOC, clean REST + JSON schema)",
+            "trainee_difficulty": f"Low-Medium ({loc_01} LOC, clean REST + JSON schema)",
             "verdict": "Curriculum sweet spot",
         },
         {
             "stage": "02_train + 03_analyze",
-            "performance": "High (95.03% Acc, 0.6717 F1, 700+ rev/s)",
+            "performance": perf_summary,
             "currency_2026": "High (PyTorch 2.15 bf16 AMP + KcELECTRA)",
-            "trainee_difficulty": "Low-Medium (209-243 LOC, standard PyTorch loop)",
+            "trainee_difficulty": f"Low-Medium ({loc_02}-{loc_03} LOC, standard PyTorch loop)",
             "verdict": "Curriculum sweet spot (next lesson: Focal Loss / Label Smoothing)",
         },
     ]
@@ -1096,7 +1144,7 @@ def main() -> None:
         consistency = audit_consistency(conn, args.analysis_dir)
         contradiction = audit_contradictions(conn)
         error = audit_errors(conn, args.model_dir)
-        conflict = audit_conflicts(conn, seed=args.seed)
+        conflict = audit_conflicts(conn, model_dir=args.model_dir, seed=args.seed)
         performance, test_details = audit_performance(
             conn, args.model_dir, seed=args.seed, skip_model_eval=args.skip_model_eval
         )

@@ -25,8 +25,8 @@ flowchart TD
     D --> R1["outputs/budget/sufficiency_report.json"]
     LC --> R2["outputs/budget/learning_curve.json & .csv"]
     LC --> REC{"마지막 구간 F1 상승폭"}
-    REC -- ">= +0.02" --> C1["continue_labeling (더 모으면 성능 상승)"]
-    REC -- "< +0.02" --> C2["diminishing_returns (수확 체감)"]
+    REC -- ">= +0.005" --> C1["continue_labeling (더 모으면 성능 상승)"]
+    REC -- "< +0.005" --> C2["diminishing_returns (수확 체감)"]
 ```
 
 ---
@@ -35,7 +35,7 @@ flowchart TD
 
 | 요소 | 역할 | 훈련생 포인트 |
 |------|------|---------------|
-| `Readiness Tier` | 준비 등급 | 희소 슬롯 수에 따라 `insufficient` / `pilot-ready` / `production-ready` 판정 |
+| `Readiness Tier` | 준비 등급 | 총 라벨 건수(300·1000)와 최소 긍정·부정 건수(15)·희소 슬롯 수에 따라 `insufficient` / `pilot-ready` / `production-ready` 판정 |
 | `Time Projections` | 예산 예측 | 500/1000/2000/5000건 기준 Stage 1 LLM vs Stage 2 학습 예상 시간 출력 |
 | `run_learning_curve()` | 수확 체감 분석 | 테스트셋을 고정해 공정하게 데이터 양의 효과를 비교 |
 
@@ -45,7 +45,7 @@ flowchart TD
 
 1. **1단계: 분포 진단 (`run_diagnose`)** — 어떤 속성·클래스(`mixed`, `negative`)가 비어 있는지 표로 출력합니다.
 2. **2단계: 공정한 학습 곡선 (`run_learning_curve`)** — `Val`과 `Test`를 먼저 고정한 뒤, 학습 데이터(`Pool`)만 `25%→100%`로 늘려 비교합니다.
-3. **3단계: 의사결정 자동 권고** — 마지막 구간의 Macro-F1 상승폭이 `+0.02` 이상이면 `continue_labeling`을 권고합니다.
+3. **3단계: 의사결정 자동 권고** — 마지막 구간의 Macro-F1 상승폭이 `+0.005` 이상이면 `continue_labeling`을 권고하고, 미만이면 `diminishing_returns`를 권고합니다. (준비 등급은 총 건수 `< 300` 또는 최소 긍정/부정 `< 15`면 `insufficient`, 총 건수 `< 1000` 또는 희소 슬롯 `> 0`이면 `pilot-ready`, 그 외 `production-ready`로 판정합니다.)
 
 ---
 

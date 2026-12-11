@@ -25,6 +25,7 @@ from absa_common import (
     load_json,
     save_json,
     set_seed,
+    supports_native_bf16,
 )
 from absa_db import (
     DEFAULT_DB_PATH,
@@ -103,7 +104,7 @@ def main() -> None:
     new_predictions: List[Dict[str, Any]] = []
     if reviews:
         device = get_compute_device()
-        use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+        use_bf16 = supports_native_bf16(device)
 
         tokenizer = AutoTokenizer.from_pretrained(model_name)
         model = MultiHeadElectraClassifier(model_name=model_name).to(device)

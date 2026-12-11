@@ -31,6 +31,7 @@ from absa_common import (
     save_json,
     set_seed,
     split_train_val_test_safe,
+    supports_native_bf16,
 )
 from absa_db import DEFAULT_DB_PATH, get_connection, get_labeled_reviews, init_db
 
@@ -62,8 +63,8 @@ def main() -> None:
     args = parse_args()
     set_seed(args.seed)
     device = get_compute_device()
-    # RTX 3060(Ampere) 이상 GPU에서는 bfloat16 혼합 정밀도(AMP)로 속도와 VRAM을 절약합니다.
-    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    # RTX 3060(Ampere, SM 8.0) 이상 GPU에서만 네이티브 bfloat16 AMP를 활성화합니다.
+    use_bf16 = supports_native_bf16(device)
     if device.type == "cuda":
         print(f"[GPU] AMP bfloat16 enabled: {use_bf16}")
 
@@ -193,6 +194,16 @@ def main() -> None:
             "label2id": LABEL2ID,
             "class_weights": args.class_weights,
             "weights_file": "best_electra_absa.pt",
+        },
+    )
+    split_ids_path = os.path.join(args.output_dir, "split_ids.json")
+    save_json(
+        split_ids_path,
+        {
+            "seed": args.seed,
+            "train": [str(r["review_id"]) for r in train_recs],
+            "val": [str(r["review_id"]) for r in val_recs],
+            "test": [str(r["review_id"]) for r in test_recs],
         },
     )
 

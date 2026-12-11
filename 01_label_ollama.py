@@ -189,16 +189,11 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Stage 1: Label restaurant reviews via local Ollama Gemma 4."
     )
-    parser.add_argument("--input", type=str, default="data/sample_reviews.csv")
-    parser.add_argument("--output", type=str, default="outputs/labeled_reviews.jsonl")
     parser.add_argument("--db", type=str, default=DEFAULT_DB_PATH, help="SQLite database path")
     parser.add_argument("--ollama-url", type=str, default=DEFAULT_OLLAMA_URL)
     parser.add_argument("--ollama-model", type=str, default=DEFAULT_PRIMARY_MODEL)
     parser.add_argument("--fallback-model", type=str, default=DEFAULT_FALLBACK_MODEL)
     parser.add_argument("--num-ctx", type=int, default=DEFAULT_NUM_CTX)
-    parser.add_argument("--text-col", type=str, default="text")
-    parser.add_argument("--restaurant-col", type=str, default="restaurant_name")
-    parser.add_argument("--id-col", type=str, default="review_id")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--max-retries", type=int, default=3)
     parser.add_argument("--overwrite", action="store_true")

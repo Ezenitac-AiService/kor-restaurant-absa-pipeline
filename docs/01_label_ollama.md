@@ -12,7 +12,7 @@
 
 ```text
 01_label_ollama.py
-├── [1] 스키마 & 프롬프트: LABEL_SCHEMA (6속성 x 4클래스 JSON Schema), SYSTEM_PROMPT
+├── [1] 스키마 & 프롬프트: JSON_SCHEMA (6속성 x 4클래스 JSON Schema), SYSTEM_PROMPT
 ├── [2] 모델 선택 & 폴백: fetch_installed_models(), select_initial_model() (12B -> e4b)
 ├── [3] LLM 호출 & 검증: call_ollama_label(), validate_labels()
 ├── [4] 자원 해제: unload_ollama_model() (keep_alive=0)
@@ -25,7 +25,7 @@ flowchart TD
     B --> C{"Ollama 모델 선택"}
     C -- "12B 설치됨" --> D["gemma4:12b-it-qat"]
     C -- "미설치/연결 오류" --> E["gemma4:e4b-it-qat (폴백)"]
-    D --> F["/api/chat (format=LABEL_SCHEMA, think=false)"]
+    D --> F["/api/chat (format=JSON_SCHEMA, think=false)"]
     E --> F
     F --> G{"6속성 x 4클래스 스키마 검증"}
     G -- "통과" --> H["upsert_review_labels() (is_stale=0, labeled_text_hash 저장)"]
@@ -39,7 +39,7 @@ flowchart TD
 
 | 요소 | 역할 | 훈련생 포인트 |
 |------|------|---------------|
-| `LABEL_SCHEMA` | JSON Schema | Ollama가 토큰 생성 단계에서 6개 속성 키와 4개 enum 값 외에는 출력하지 못하게 제한 |
+| `JSON_SCHEMA` | JSON Schema | Ollama가 토큰 생성 단계에서 6개 속성 키와 4개 enum 값 외에는 출력하지 못하게 제한 |
 | `think: false` | 추론 비활성화 | 불필요한 생각(CoT) 토큰 생성을 꺼서 건당 라벨링 속도를 ~2초로 단축 |
 | `select_initial_model()` | 폴백 전략 | 12B 모델이 없거나 HTTP 실패 시 더 가벼운 `gemma4:e4b-it-qat`으로 자동 전환 |
 | `unload_ollama_model()` | VRAM 해제 | Ollama가 `8.6GB` VRAM을 계속 잡고 있으면 다음 `02_train_electra.py`가 OOM으로 죽으므로 필수 |

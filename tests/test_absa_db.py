@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 
-from absa_common import ASPECTS
+from absa_common import ASPECTS, split_train_val_test_safe
 from absa_db import (
     complete_analysis_run,
     create_or_reuse_analysis_run,
@@ -44,7 +44,7 @@ class TestAbsaDb(unittest.TestCase):
         conn2 = get_connection(self.db_path)
         try:
             ver = conn1.execute("SELECT version FROM schema_meta").fetchone()["version"]
-            self.assertEqual(ver, 1)
+            self.assertEqual(ver, 2)
 
             mode = conn1.execute("PRAGMA journal_mode;").fetchone()[0]
             self.assertEqual(mode.lower(), "wal")
@@ -223,6 +223,102 @@ class TestAbsaDb(unittest.TestCase):
         self.assertEqual(stats["restaurants"], 2)
         self.assertEqual(stats["reviews"], 2)
         self.assertEqual(stats["pending_reviews"], 2)
+
+    def test_selection_source_prioritized_leakage_guard(self) -> None:
+        conn = get_connection(self.db_path)
+        try:
+            upsert_restaurants(conn, [{"place_id": "p1", "restaurant_name": "식당1"}])
+            reviews = []
+            for i in range(10):
+                reviews.append({"review_id": f"rand_{i}", "place_id": "p1", "text": f"무작위 리뷰 {i} 맛있어요"})
+            for i in range(4):
+                reviews.append({"review_id": f"prio_{i}", "place_id": "p1", "text": f"우선 리뷰 {i} 아쉽네요"})
+            upsert_reviews(conn, reviews)
+            update_priority_scores(
+                conn,
+                {f"rand_{i}": 1.0 for i in range(10)} | {f"prio_{i}": 15.0 for i in range(4)},
+            )
+            upsert_review_labels(
+                conn,
+                [{"review_id": r["review_id"], "labels": _sample_labels("positive"), "model": "gemma4"} for r in reviews],
+            )
+            labeled = get_labeled_reviews(conn)
+        finally:
+            conn.close()
+
+        by_id = {r["review_id"]: r for r in labeled}
+        self.assertEqual(by_id["rand_0"]["selection_source"], "random")
+        self.assertEqual(by_id["prio_0"]["selection_source"], "prioritized")
+
+        train_recs, val_recs, test_recs = split_train_val_test_safe(labeled, seed=42)
+        val_ids = {r["review_id"] for r in val_recs}
+        test_ids = {r["review_id"] for r in test_recs}
+        train_ids = {r["review_id"] for r in train_recs}
+        for i in range(4):
+            self.assertIn(f"prio_{i}", train_ids)
+            self.assertNotIn(f"prio_{i}", val_ids)
+            self.assertNotIn(f"prio_{i}", test_ids)
+
+    def test_v1_to_v2_migration_preserves_rows(self) -> None:
+        import sqlite3
+
+        v1_db = os.path.join(self.tmp.name, "v1.db")
+        raw = sqlite3.connect(v1_db)
+        try:
+            raw.executescript(
+                """
+                CREATE TABLE schema_meta (version INTEGER PRIMARY KEY, description TEXT DEFAULT '', applied_at TEXT NOT NULL);
+                INSERT INTO schema_meta (version, description, applied_at) VALUES (1, 'v1', '2026-01-01T00:00:00+00:00');
+                CREATE TABLE restaurants (
+                    place_id TEXT PRIMARY KEY,
+                    restaurant_name TEXT NOT NULL,
+                    category TEXT DEFAULT '',
+                    address TEXT DEFAULT '',
+                    url TEXT DEFAULT '',
+                    visitor_review_count INTEGER DEFAULT 0,
+                    blog_review_count INTEGER DEFAULT 0,
+                    queries_json TEXT DEFAULT '[]',
+                    last_collected_at TEXT
+                );
+                INSERT INTO restaurants (place_id, restaurant_name) VALUES ('p1', '식당1');
+                CREATE TABLE reviews (
+                    review_id TEXT PRIMARY KEY,
+                    place_id TEXT NOT NULL,
+                    restaurant_name TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    text_hash TEXT NOT NULL,
+                    author_id TEXT DEFAULT '',
+                    visit_date TEXT DEFAULT '',
+                    chip_keyword TEXT DEFAULT '',
+                    sort_order TEXT DEFAULT '',
+                    owner_reply TEXT DEFAULT '',
+                    priority_score REAL NOT NULL DEFAULT 0.0,
+                    first_seen_at TEXT NOT NULL DEFAULT '',
+                    last_seen_at TEXT NOT NULL DEFAULT ''
+                );
+                INSERT INTO reviews (review_id, place_id, restaurant_name, text, text_hash, priority_score, first_seen_at, last_seen_at)
+                VALUES ('r_rand', 'p1', '식당1', '좋아요', 'h1', 0.0, '2026-01-01', '2026-01-01');
+                INSERT INTO reviews (review_id, place_id, restaurant_name, text, text_hash, priority_score, first_seen_at, last_seen_at)
+                VALUES ('r_prio', 'p1', '식당1', '비싸요', 'h2', 12.5, '2026-01-01', '2026-01-01');
+                """
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        init_db(v1_db)
+        conn = get_connection(v1_db)
+        try:
+            ver = conn.execute("SELECT MAX(version) FROM schema_meta").fetchone()[0]
+            self.assertEqual(ver, 2)
+            rows = {
+                r["review_id"]: r["selection_source"]
+                for r in conn.execute("SELECT review_id, selection_source FROM reviews").fetchall()
+            }
+            self.assertEqual(rows["r_rand"], "random")
+            self.assertEqual(rows["r_prio"], "prioritized")
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

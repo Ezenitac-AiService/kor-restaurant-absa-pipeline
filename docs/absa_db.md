@@ -73,7 +73,7 @@ stateDiagram-v2
 | 함수 | 역할 | 핵심 포인트 |
 |------|------|-------------|
 | `get_connection()` | DB 연결 생성 | `WAL` 모드(읽기/쓰기 동시성), `timeout=30.0`, `PRAGMA foreign_keys = ON` 설정 |
-| `init_db()` | 스키마 초기화 | 5개 테이블 + 2개 뷰(`v_pending_reviews`, `v_latest_predictions`) + `schema_meta(version=1)` 생성 |
+| `init_db()` | 스키마 초기화 | 6개 테이블(`schema_meta` 포함) + 2개 뷰(`v_pending_reviews`, `v_latest_predictions`) + `schema_meta(version=2)` 생성 |
 | `upsert_restaurants()` | 매장 저장·갱신 | `search_queries_json`에 검색어를 중복 없이 합치고, `reviews_collected_at`으로 수집 완료 여부 추적 |
 | `upsert_reviews()` | 리뷰 저장·갱신 | 부모 매장 stub 보장, PII 마스킹 후 `text_hash` 계산, 본문 변경 시에만 `is_stale=1` 전파 |
 | `update_priority_scores()` | 배치 선별 마킹 | `05`가 뽑은 60:40 배치에 양수 점수 기록 → `01`이 `ORDER BY priority_score DESC`로 그대로 조회 |

@@ -81,13 +81,16 @@ def main() -> None:
     init_db(args.db)
     model_name = config["model_name"]
     max_len = int(config["max_len"])
+    # 현재 모델 가중치 파일의 SHA-256 해시를 계산해 이전 실행과 같은 모델인지 구분합니다.
     ckpt_hash = compute_checkpoint_hash(args.model_dir)
 
     conn = get_connection(args.db)
     try:
+        # 새 실행을 기록하거나 --incremental 시 동일 모델의 최신 run_id를 재사용합니다.
         run_id, is_reused = create_or_reuse_analysis_run(
             conn, args.model_dir, model_name, ckpt_hash, args.incremental
         )
+        # 전체 추론 또는 미분석·stale 리뷰만 추론 대상으로 가져옵니다.
         reviews = get_reviews_for_analysis(conn, run_id, args.incremental)
     finally:
         conn.close()
@@ -108,6 +111,7 @@ def main() -> None:
         model.eval()
         print(f"[Model] Loaded {model_name} weights from {weights_path}")
 
+        # 메모리 효율을 위해 64건씩 배치로 묶어 고속 추론합니다.
         for start in tqdm(range(0, len(reviews), args.batch_size), desc="Analyzing reviews"):
             batch_recs = reviews[start : start + args.batch_size]
             enc = tokenizer(
@@ -128,6 +132,7 @@ def main() -> None:
                 ):
                     logits = model(input_ids, attention_mask)
 
+            # 모델 출력 로짓(logits)에 softmax를 적용해 클래스별 확률(0~1)을 구합니다.
             probs_by_aspect = {
                 a: torch.softmax(logits[a].float(), dim=-1).cpu() for a in ASPECTS
             }
@@ -137,6 +142,7 @@ def main() -> None:
                 pred_confs = {}
                 for a in ASPECTS:
                     p = probs_by_aspect[a][idx]
+                    # 가장 확률이 높은 클래스 ID와 그 확률값(confidence)을 추출합니다.
                     cls_id = int(torch.argmax(p).item())
                     pred_labels[a] = ID2LABEL[cls_id]
                     pred_confs[a] = round(float(p[cls_id].item()), 4)
@@ -155,8 +161,10 @@ def main() -> None:
     conn = get_connection(args.db)
     try:
         if new_predictions:
+            # 새로 추론한 결과를 DB review_predictions 테이블에 저장합니다.
             upsert_review_predictions(conn, run_id, new_predictions)
         complete_analysis_run(conn, run_id)
+        # 증분 실행이어도 해당 run_id의 전체 예측을 다시 읽어 리포트 일관성을 유지합니다.
         predictions = get_predictions_for_run(conn, run_id)
     finally:
         conn.close()
@@ -189,6 +197,7 @@ def main() -> None:
     summary_rows: List[Dict[str, Any]] = []
     summary_json: Dict[str, Any] = {}
 
+    # 매장명별로 리뷰를 묶어 속성별 언급률과 긍정/부정/복합 비율을 집계합니다.
     for rest_name, rows in grouped.items():
         total = len(rows)
         rest_summary: Dict[str, Any] = {"total_reviews": total, "aspects": {}}

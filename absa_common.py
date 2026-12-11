@@ -31,7 +31,9 @@ def mask_pii(text: str) -> str:
     """Mask Korean phone numbers and email addresses in text."""
     if not text:
         return ""
+    # 전화번호를 '[PHONE]' 문자열로 가려 개인정보 노출을 막습니다.
     masked = PHONE_RE.sub("[PHONE]", text)
+    # 이메일 주소를 '[EMAIL]' 문자열로 가립니다.
     masked = EMAIL_RE.sub("[EMAIL]", masked)
     return masked
 
@@ -46,7 +48,9 @@ ASPECT_KR = {
 }
 
 LABELS = ["not_mentioned", "positive", "negative", "mixed"]
+# 문자열 라벨을 PyTorch 모델이 학습할 숫자 ID(0~3)로 변환하는 사전
 LABEL2ID = {label: idx for idx, label in enumerate(LABELS)}
+# 모델이 예측한 숫자 ID(0~3)를 다시 사람이 읽을 수 있는 문자열로 변환하는 사전
 ID2LABEL = {idx: label for idx, label in enumerate(LABELS)}
 
 DEFAULT_ELECTRA_MODEL = "beomi/KcELECTRA-base-v2022"
@@ -59,6 +63,7 @@ def set_seed(seed: int = 42) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
+    # GPU가 사용 가능하면 첫 번째 CUDA 장치 이름과 VRAM 용량을 출력하고 반환합니다.
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
@@ -225,6 +230,7 @@ def split_train_val_test_safe(
     Records with ``is_synthetic=True`` or ``selection_source='prioritized'`` are
     assigned strictly to the training split.
     """
+    # 1) 합성 데이터(is_synthetic)와 우선선별 데이터(prioritized)는 검증/테스트셋에서 제외합니다.
     unbiased_real = [
         r
         for r in records
@@ -239,9 +245,11 @@ def split_train_val_test_safe(
     ]
 
     if len(unbiased_real) >= 10:
+        # 2) 순수 실데이터만 70% 학습(train) / 30% 임시(val+test)로 나눕니다.
         train_base, temp_recs = train_test_split(
             unbiased_real, test_size=0.3, random_state=seed
         )
+        # 3) 임시 30%를 절반씩 나누어 최종 Val 15% / Test 15%를 만듭니다.
         val_recs, test_recs = train_test_split(
             temp_recs, test_size=0.5, random_state=seed
         )

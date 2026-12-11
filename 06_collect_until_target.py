@@ -22,6 +22,7 @@ from absa_db import (
     init_db,
 )
 
+# 수동 수집 루프의 종료 기준이 되는 18개 핵심 슬롯(6속성 x 3극성) 정의
 CORE_LABELS = ("not_mentioned", "positive", "negative")
 
 
@@ -36,11 +37,13 @@ def _compute_slot_stats(db_path: str) -> Dict[str, Any]:
     if not records:
         return {"total_labeled": 0, "min_18_slot_count": 0, "min_mixed_count": 0}
 
+    # 18개 핵심 슬롯 중 가장 표본이 적은 슬롯 개수를 계산합니다.
     core_counts = [
         sum(1 for r in records if r["labels"][aspect] == lbl)
         for aspect in ASPECTS
         for lbl in CORE_LABELS
     ]
+    # 6개 mixed 슬롯의 최소 표본 수도 별도로 추적합니다(루프 종료 후 조건부 증강용).
     mixed_counts = [
         sum(1 for r in records if r["labels"][aspect] == "mixed")
         for aspect in ASPECTS
@@ -102,6 +105,7 @@ def main() -> None:
 
     conn = get_connection(args.db)
     try:
+        # DB가 비어 있고 기존 레거시 JSONL 파일이 있으면 마이그레이션 안내를 출력합니다.
         check_empty_db_with_legacy(conn, collected_dir=args.collected_dir)
     finally:
         conn.close()
@@ -129,10 +133,12 @@ def main() -> None:
                 conn.close()
 
             total_collected = db_stats["reviews"]
+            # 최대 수집 상한(기본 5,000건)에 도달하면 무한 수집을 막기 위해 루프를 종료합니다.
             if total_collected >= args.max_total_reviews:
                 termination_reason = "max_total_reviews"
                 break
 
+            # 미수집 매장이 부족하면 다음 상권 검색어로 Phase A(places-only)를 추가 실행합니다.
             while uncollected < args.restaurants_per_iter and query_idx < len(queries):
                 q = queries[query_idx]
                 query_idx += 1
@@ -155,6 +161,7 @@ def main() -> None:
                 if args.ignore_block_cooldown:
                     cmd_places.append("--ignore-block-cooldown")
                 rc = _run_cmd(cmd_places)
+                # 00단계가 차단/쿨다운으로 exit 2를 반환하면 즉시 loop_summary.json 저장 후 중단합니다.
                 if rc == 2:
                     print("[Loop] Blocked/cooldown during places-only. Saving loop_summary.json and halting.")
                     save_json(
@@ -233,6 +240,7 @@ def main() -> None:
                 conn.close()
 
             before_labeled = stats["total_labeled"]
+            # DB에 대기 중인 리뷰가 있을 때만 01_label_ollama.py를 호출합니다.
             if pending_count > 0:
                 _run_cmd(
                     [
@@ -289,6 +297,7 @@ def main() -> None:
                 break
 
     augment_executed = False
+    # 수집 루프가 끝난 뒤에도 mixed 슬롯이 부족하면 학습 전용 합성 증강을 1회 실행합니다.
     if args.augment_mixed and stats["total_labeled"] > 0:
         if stats["min_mixed_count"] < args.target_min_class:
             augment_executed = True
@@ -316,6 +325,7 @@ def main() -> None:
         "augment_executed": augment_executed,
     }
     summary_path = os.path.join(args.budget_dir, "loop_summary.json")
+    # 전체 반복 요약(종료 사유, 이터레이션별 통계)을 JSON으로 저장합니다.
     save_json(summary_path, summary)
     print(f"\n[Loop Done] reason={termination_reason} | summary={summary_path}")
     if augment_executed:

@@ -52,15 +52,18 @@ def migrate_legacy_files(
     init_db(db_path)
 
     restaurants_by_id: Dict[str, Dict[str, Any]] = {}
+    # restaurants.jsonl과 raw_places.jsonl을 차례로 읽어 같은 place_id 정보를 하나로 병합합니다.
     for path in (
         os.path.join(collected_dir, "restaurants.jsonl"),
         os.path.join(collected_dir, "raw_places.jsonl"),
     ):
         for rec in _read_jsonl(path):
             pid = str(rec.get("place_id") or "").strip()
+            # sample_reviews.csv에 place_id가 없으면 매장명 해시로 결정적 ID(sample_...)를 만듭니다.
             if not pid:
                 continue
             merged = restaurants_by_id.get(pid, {})
+            # 비어 있지 않은 최신 메타데이터(영업시간, 좌표 등)가 있으면 덮어쓰고 빈 값은 기존 값을 유지합니다.
             for k, v in rec.items():
                 if v not in (None, "", []):
                     merged[k] = v
@@ -89,12 +92,14 @@ def migrate_legacy_files(
     labels_list: List[Dict[str, Any]] = []
     extra_reviews_from_labels: List[Dict[str, Any]] = []
     for rec in _read_jsonl(labeled_jsonl):
+        # 합성 증강 데이터(is_synthetic=True)는 실데이터 DB에 절대 섞이지 않도록 건너뜁니다.
         if rec.get("is_synthetic"):
             continue
         rid = str(rec.get("review_id") or "").strip()
         lbls = rec.get("labels") or {}
         if not rid or not all(lbls.get(a) in LABELS for a in ASPECTS):
             continue
+        # 라벨 파일에만 있고 리뷰 파일에 없는 레코드는 임시 매장 ID로 보완해 고아 데이터를 막습니다.
         if rid not in reviews_by_id and rec.get("text"):
             extra_reviews_from_labels.append(
                 {
@@ -108,10 +113,13 @@ def migrate_legacy_files(
 
     conn = get_connection(db_path)
     try:
+        # 1) 부모 테이블인 restaurants를 먼저 UPSERT하여 외래키 무결성을 지킵니다.
         rest_cnt = upsert_restaurants(conn, list(restaurants_by_id.values()))
+        # 2) 리뷰 본문을 정규화·마스킹해 UPSERT합니다.
         rev_cnt, stale_cnt = upsert_reviews(
             conn, list(reviews_by_id.values()) + extra_reviews_from_labels
         )
+        # 3) 기존 라벨을 review_labels 테이블에 UPSERT합니다.
         lbl_cnt = upsert_review_labels(conn, labels_list)
         stats = get_db_stats(conn)
     finally:
@@ -210,6 +218,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     """Run legacy migration or on-demand export."""
     args = parse_args()
+    # --export 지정 시 DB 조회 결과를 JSONL 또는 CSV 파일로 내보냅니다.
     if args.export:
         init_db(args.db)
         conn = get_connection(args.db)

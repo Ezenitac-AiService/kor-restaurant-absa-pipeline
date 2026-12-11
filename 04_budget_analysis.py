@@ -51,6 +51,7 @@ def run_diagnose(
     print(f"{'Aspect':12s} | {'not_mentioned':>13s} | {'positive':>10s} | {'negative':>10s} | {'mixed':>10s}")
     print("-" * 68)
 
+    # 6개 속성 x 4개 클래스(총 24개 슬롯)의 실제 표본 수와 비율을 표로 출력합니다.
     for aspect in ASPECTS:
         counts = {lbl: 0 for lbl in LABELS}
         for rec in records:
@@ -149,6 +150,7 @@ def run_learning_curve(
     results = []
     print(f"\n[Learning Curve] Pool: {len(pool_recs)}, Fixed Val: {len(val_recs)}, Fixed Test: {len(test_recs)}")
 
+    # 전체 학습 Pool의 25%, 50%, 75%, 100%만 사용해 성능을 순차 측정합니다.
     for frac in fractions:
         sub_n = max(4, int(round(len(pool_recs) * frac)))
         sub_recs = pool_recs[:sub_n]
@@ -279,6 +281,7 @@ def main() -> None:
     init_db(args.db)
     conn = get_connection(args.db)
     try:
+        # DB에서 is_stale=0인 유효 라벨만 불러와 진단 및 학습 곡선에 사용합니다.
         records = get_labeled_reviews(conn, include_stale=False)
     finally:
         conn.close()

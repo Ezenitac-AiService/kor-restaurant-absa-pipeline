@@ -104,6 +104,7 @@ def select_initial_model(
 # [스키마 검증] LLM 응답 JSON이 6속성 x 4클래스 규칙을 정확히 지키는지 검사합니다.
 def validate_labels(obj: Any) -> Optional[Dict[str, str]]:
     """Validate that parsed JSON contains all 6 aspects with valid 4-class labels."""
+    # LLM 출력이 JSON 객체가 아니면 스키마 실패로 간주합니다.
     if not isinstance(obj, dict):
         return None
     if set(obj.keys()) != set(ASPECTS):
@@ -127,6 +128,7 @@ def call_ollama_label(
 ) -> Dict[str, str]:
     """Send a single review to Ollama /api/chat with JSON schema enforcement."""
     url = f"{ollama_url.rstrip('/')}/api/chat"
+    # think=false로 불필요한 추론 텍스트를 끄고, format=LABEL_SCHEMA로 JSON 구조를 강제합니다.
     payload = {
         "model": model_name,
         "stream": False,
@@ -138,6 +140,7 @@ def call_ollama_label(
             {"role": "user", "content": f"Review:\n{review_text}"},
         ],
     }
+    # 로컬 Ollama /api/chat API를 호출해 6속성 감성 라벨 JSON을 받아옵니다.
     resp = requests.post(url, json=payload, timeout=timeout)
     resp.raise_for_status()
     content = resp.json().get("message", {}).get("content", "")
@@ -219,6 +222,7 @@ def main() -> None:
         if args.overwrite:
             pending = get_all_reviews(conn, limit=args.limit)
         else:
+            # DB에서 아직 라벨이 없거나(NULL) 본문이 수정된(is_stale=1) 리뷰만 우선순위 순으로 가져옵니다.
             pending = get_pending_reviews(conn, limit=args.limit, include_stale=True)
     finally:
         conn.close()
@@ -240,8 +244,10 @@ def main() -> None:
     success_count = 0
     fail_count = 0
 
+    # 대기 중인 리뷰를 하나씩 순회하며 Ollama로 라벨링합니다.
     for rec in tqdm(pending, desc=f"Labeling ({active_model})"):
         labels: Optional[Dict[str, str]] = None
+        # 네트워크 오류나 JSON 파싱 실패 시 최대 3회까지 재시도합니다.
         for attempt in range(1, args.max_retries + 1):
             try:
                 labels = call_ollama_label(
@@ -275,6 +281,7 @@ def main() -> None:
             }
             conn = get_connection(args.db)
             try:
+                # 1건 성공할 때마다 짧게 DB를 열어 저장하므로 중간에 중단돼도 작업이 유실되지 않습니다.
                 upsert_review_labels(conn, [out_rec])
             finally:
                 conn.close()

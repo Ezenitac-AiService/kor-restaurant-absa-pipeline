@@ -27,6 +27,7 @@ from absa_db import (
     update_priority_scores,
 )
 
+# 한국어 리뷰에서 불만(부정) 또는 장단점 공존(복합)을 강하게 시사하는 단서 키워드 목록
 NEGATIVE_MIXED_CUES = (
     "아쉽",
     "별로",
@@ -99,6 +100,7 @@ def run_prioritize(
     init_db(db_path)
     conn = get_connection(db_path)
     try:
+        # DB에서 아직 라벨링되지 않았거나 stale 상태인 리뷰 전체를 가져옵니다.
         reviews = get_pending_reviews(conn, limit=None, include_stale=True)
         if not reviews:
             update_priority_scores(conn, {})
@@ -106,14 +108,17 @@ def run_prioritize(
             return
 
         for r in reviews:
+            # 각 리뷰에 불만/대조 단서가 몇 개 포함되었는지 점수를 매깁니다.
             r["neg_score"] = score_negative_mixed(r["text"])
 
         random.seed(seed)
         n_random = min(len(reviews), max(1, int(round(target_total * random_ratio))))
+        # 분포 왜곡을 막기 위해 목표 배치의 40%는 무작위 기준선으로 먼저 뽑습니다.
         random_pool = random.sample(reviews, n_random)
         random_ids = {r["review_id"] for r in random_pool}
 
         remaining = [r for r in reviews if r["review_id"] not in random_ids]
+        # 나머지 리뷰 중 불만 단서 점수가 높은 상위 60%를 우선 후보로 뽑습니다.
         remaining.sort(key=lambda x: x["neg_score"], reverse=True)
         n_prio = max(0, min(len(remaining), target_total - len(random_pool)))
         prio_pool = remaining[:n_prio]
@@ -124,6 +129,7 @@ def run_prioritize(
         for r in random_pool:
             scores[r["review_id"]] = 1.0
 
+        # 선별된 60:40 배치에만 양수 점수를 기록해 01단계가 LIMIT로 그대로 가져가게 합니다.
         update_priority_scores(conn, scores)
         print(
             f"[Prioritize] Marked {len(scores)} pending reviews in {db_path} "
@@ -166,6 +172,7 @@ def run_augment(
         print(f"[ERROR] Neither {primary_model} nor {fallback_model} is installed in Ollama.")
         sys.exit(1)
 
+    # 목표치(target_per_slot)보다 부족한 negative/mixed 슬롯만 골라냅니다.
     sparse_slots = []
     for aspect in ASPECTS:
         for lbl in ("negative", "mixed"):
@@ -211,6 +218,7 @@ def run_augment(
                 "messages": [{"role": "user", "content": prompt}],
             }
             try:
+                # 합성 증강 완료 후 Ollama VRAM을 해제(keep_alive=0)해 다음 학습 OOM을 방지합니다.
                 resp = requests.post(
                     f"{ollama_url.rstrip('/')}/api/chat", json=payload, timeout=120
                 )
@@ -218,6 +226,7 @@ def run_augment(
                 obj = json.loads(resp.json()["message"]["content"])
                 txt = mask_pii(str(obj.get("text", "")).strip())
                 labels = obj.get("labels", {})
+                # 빈 문장, 중복 문장, 목표 감성과 어긋난 생성 결과는 즉시 버립니다.
                 if (
                     not txt
                     or txt in seen_texts

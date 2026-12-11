@@ -62,6 +62,7 @@ def main() -> None:
     args = parse_args()
     set_seed(args.seed)
     device = get_compute_device()
+    # RTX 3060(Ampere) 이상 GPU에서는 bfloat16 혼합 정밀도(AMP)로 속도와 VRAM을 절약합니다.
     use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
     if device.type == "cuda":
         print(f"[GPU] AMP bfloat16 enabled: {use_bf16}")
@@ -69,11 +70,13 @@ def main() -> None:
     init_db(args.db)
     conn = get_connection(args.db)
     try:
+        # DB에서 is_stale=0인 유효 실데이터 라벨만 불러옵니다 (수정된 옛 라벨 제외).
         records = get_labeled_reviews(conn, include_stale=False)
     finally:
         conn.close()
     if len(records) < 10:
         raise ValueError(f"Expected at least 10 non-stale labeled records in {args.db}, got {len(records)}.")
+    # 합성 증강 파일이 주어지면 is_synthetic=True를 보장해 학습(Train)셋에만 추가합니다.
     if args.augment_input and os.path.exists(args.augment_input):
         aug_recs = load_labeled_jsonl(args.augment_input, min_records=0)
         for r in aug_recs:
@@ -88,6 +91,7 @@ def main() -> None:
     )
 
     tokenizer = AutoTokenizer.from_pretrained(args.model_name)
+    # Train/Val/Test 각각을 PyTorch Dataset과 DataLoader로 감쌉니다.
     train_ds = LabeledABSADataset(train_recs, tokenizer, args.max_len)
     val_ds = LabeledABSADataset(val_recs, tokenizer, args.max_len)
     test_ds = LabeledABSADataset(test_recs, tokenizer, args.max_len)
@@ -96,7 +100,9 @@ def main() -> None:
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False)
     test_loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False)
 
+    # 사전학습된 KcELECTRA 위에 6개 분류 헤드를 얹은 모델을 GPU로 올립니다.
     model = MultiHeadElectraClassifier(model_name=args.model_name).to(device)
+    # Transformer 파인튜닝 표준 옵티마이저 AdamW(가중치 감쇠 0.01)를 사용합니다.
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=0.01)
 
     if args.class_weights:
@@ -105,6 +111,7 @@ def main() -> None:
                 "[WARNING] --class-weights is enabled together with synthetic (is_synthetic=True) "
                 "records; this may double-boost minority classes."
             )
+        # 클래스 불균형 보정을 위해 학습 데이터 기준 역빈도 가중치를 계산합니다.
         aspect_weights = compute_aspect_class_weights(
             train_recs, max_weight=args.max_class_weight
         )
@@ -125,13 +132,16 @@ def main() -> None:
     patience_counter = 0
     patience = 3
 
+    # 지정된 에폭 수만큼 전체 학습 데이터를 반복 학습합니다.
     for epoch in range(1, args.epochs + 1):
         model.train()
         running_loss = 0.0
         for batch in tqdm(train_loader, desc=f"Epoch {epoch}/{args.epochs}"):
+            # 이전 배치에서 누적된 기울기(gradient)를 0으로 초기화합니다.
             optimizer.zero_grad()
             input_ids = batch["input_ids"].to(device)
             attention_mask = batch["attention_mask"].to(device)
+            # AMP 컨텍스트 안에서 순전파를 수행해 메모리 사용량을 줄입니다.
             with torch.amp.autocast(
                 device_type=device.type,
                 dtype=torch.bfloat16,
@@ -142,8 +152,11 @@ def main() -> None:
                     criteria[a](logits[a], batch["labels"][a].to(device))
                     for a in ASPECTS
                 ) / len(ASPECTS)
+            # 6개 속성 평균 손실에 대해 역전파로 기울기를 계산합니다.
             loss.backward()
+            # 기울기 폭주(exploding gradient)를 막기 위해 노름을 1.0으로 자릅니다.
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            # 계산된 기울기로 모델 가중치를 한 스텝 업데이트합니다.
             optimizer.step()
             running_loss += loss.item() * input_ids.size(0)
 
@@ -158,6 +171,7 @@ def main() -> None:
             f"val_acc={val_metrics['mean_accuracy']:.4f}"
         )
 
+        # 검증셋 Macro-F1이 최고 기록을 경신할 때만 모델 가중치를 저장합니다.
         if val_f1 > best_val_f1:
             best_val_f1 = val_f1
             patience_counter = 0

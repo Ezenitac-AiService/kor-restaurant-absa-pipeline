@@ -22,6 +22,7 @@ SCHEMA_VERSION = 1
 
 _VALID_LABELS_SQL = "('not_mentioned', 'positive', 'negative', 'mixed')"
 
+# 5개 테이블(schema_meta, restaurants, reviews, review_labels, analysis_runs, review_predictions)과 2개 뷰 정의
 SCHEMA_DDL = f"""
 CREATE TABLE IF NOT EXISTS schema_meta (
     version INTEGER PRIMARY KEY,
@@ -177,10 +178,13 @@ def get_connection(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
     parent = os.path.dirname(os.path.abspath(db_path))
     if parent:
         os.makedirs(parent, exist_ok=True)
+    # 최대 30초까지 잠금 대기를 허용해 동시 접근 시 즉시 실패하지 않도록 합니다.
     conn = sqlite3.connect(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    # 먼저 모든 대기 리뷰 점수를 0.0으로 초기화해 이전 배치 잔여 점수를 지웁니다.
     conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA synchronous = NORMAL;")
+    # SQLite는 연결마다 외래키 검사가 기본 OFF이므로 매번 명시적으로 ON 설정합니다.
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA temp_store = MEMORY;")
     return conn
@@ -190,6 +194,7 @@ def get_connection(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
 def init_db(db_path: str = DEFAULT_DB_PATH) -> None:
     """Initialize SQLite schema, indexes, views, and schema_meta version row."""
     with get_connection(db_path) as conn:
+        # 아직 테이블이 없으면 전체 스키마·인덱스·뷰를 한 번에 생성합니다.
         conn.executescript(SCHEMA_DDL)
         conn.execute(
             """
@@ -210,6 +215,7 @@ def check_empty_db_with_legacy(
     """Log a helpful notice if the database is empty while legacy MVP files exist."""
     rest_count = conn.execute("SELECT COUNT(*) FROM restaurants").fetchone()[0]
     rev_count = conn.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]
+    # 이미 DB에 데이터가 있으면 레거시 안내를 띄우지 않고 종료합니다.
     if rest_count > 0 or rev_count > 0:
         return False
 
@@ -327,6 +333,7 @@ def upsert_restaurants(
                 (place_id,),
             ).fetchone()
             existing_queries_json = row["search_queries_json"] if row else None
+            # 기존 검색어 목록과 새 검색어를 합쳐 중복 없이 JSON 배열로 유지합니다.
             merged_queries_json = _merge_json_queries(existing_queries_json, incoming_queries)
 
             collected_at = now if mark_reviews_collected else rec.get("reviews_collected_at")
@@ -428,10 +435,12 @@ def upsert_reviews(
             if not review_id or not place_id:
                 continue
 
+            # 저장 전 PII 마스킹과 공백 정리를 수행해 해시 일관성을 맞춥니다.
             norm_text = normalize_review_text(str(rec.get("text") or ""))
             if not norm_text:
                 continue
 
+            # 마스킹된 본문 기준으로 SHA-256 해시를 계산합니다.
             text_hash = compute_text_hash(norm_text)
             rest_name = str(rec.get("restaurant_name") or place_id).strip()
 
@@ -450,6 +459,7 @@ def upsert_reviews(
                 (review_id,),
             ).fetchone()
 
+            # 본문이 실제로 바뀐 경우에만 기존 라벨과 예측을 stale(is_stale=1)로 표시합니다.
             if existing is not None and existing["text_hash"] != text_hash:
                 conn.execute(
                     "UPDATE review_labels SET is_stale = 1 WHERE review_id = ?",
@@ -573,6 +583,7 @@ def update_priority_scores(conn: sqlite3.Connection, scores: Dict[str, float]) -
         )
         if not scores:
             return 0
+        # 선별된 배치에 양수 priority_score를 한 트랜잭션으로 일괄 기록합니다.
         conn.executemany(
             "UPDATE reviews SET priority_score = ? WHERE review_id = ?",
             [(float(score), rid) for rid, score in scores.items()],
@@ -650,6 +661,7 @@ def get_labeled_reviews(
     include_stale: bool = False,
 ) -> List[Dict[str, Any]]:
     """Load labeled reviews joined with restaurant_name and text."""
+    # 학습/진단 시에는 기본적으로 stale=0인 유효 라벨만 조회합니다.
     where_clause = "" if include_stale else "WHERE rl.is_stale = 0"
     rows = conn.execute(
         f"""
@@ -703,6 +715,7 @@ def create_or_reuse_analysis_run(
     incremental: bool,
 ) -> Tuple[int, bool]:
     """Create a new AnalysisRun, or reuse the latest matching run when incremental=True."""
+    # 증분 모드에서는 같은 체크포인트 해시를 가진 가장 최근 run_id를 이어받습니다.
     if incremental:
         row = conn.execute(
             """

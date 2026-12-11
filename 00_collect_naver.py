@@ -33,6 +33,7 @@ from absa_db import (
     upsert_reviews,
 )
 
+# 네이버 차단/보안문자/로그인 벽을 감지하기 위한 문자열 패턴 목록 (우회 금지)
 CAPTCHA_MARKERS = (
     "nid.naver.com",
     "captcha",
@@ -41,6 +42,7 @@ CAPTCHA_MARKERS = (
     "비정상적인 접근",
 )
 
+# aspect-priority 정렬 시 우선 선택할 음식점 속성(가격·양·청결·친절·분위기) 키워드
 ASPECT_CHIP_KEYWORDS = (
     "가성비",
     "가격",
@@ -74,9 +76,11 @@ def polite_sleep(min_delay: float, max_delay: float) -> None:
 # [차단 감지] 403/429 응답이나 CAPTCHA·로그인 벽 문구가 나타나면 즉시 True를 반환합니다.
 def is_blocked_page(page: Page, status_code: Optional[int] = None) -> bool:
     """Detect whether Naver returned a CAPTCHA, login wall, or rate-limit block."""
+    # HTTP 403(접근 금지) 또는 429(요청 과다) 시 차단 상태로 판단합니다.
     if status_code in (403, 429):
         return True
     url = page.url.lower()
+    # 로그인 페이지(nid.naver.com)나 CAPTCHA URL로 이동하면 차단으로 간주합니다.
     if any(marker in url for marker in ("nid.naver.com", "captcha")):
         return True
     try:
@@ -143,6 +147,7 @@ def _normalize_review_item(item: Dict[str, Any], apply_pii_mask: bool) -> Option
     if not isinstance(body, str) or not body.strip():
         return None
     clean_body = re.sub(r"\s+", " ", body).strip()
+    # 저장 전 전화번호/이메일 개인정보를 마스킹합니다.
     if apply_pii_mask:
         clean_body = mask_pii(clean_body)
 
@@ -242,6 +247,7 @@ def collect_district_restaurants(
             except Exception:
                 pass
 
+    # 브라우저가 백그라운드에서 받는 API JSON 응답을 가로채는 리스너를 등록합니다.
     page.on("response", on_response)
     search_url = f"https://map.naver.com/p/search/{quote(query)}"
     print(f"[Phase A] Searching Naver Map: {search_url}")
@@ -742,6 +748,7 @@ def main() -> None:
     block_state_path = os.path.join(args.output_dir, "block_state.json")
     check_block_cooldown(block_state_path, args.block_cooldown_min, args.ignore_block_cooldown)
 
+    # SQLite 모드에서 --overwrite는 DB를 지우지 않고 스킵 캐시만 우회해 UPSERT 갱신합니다.
     if args.overwrite:
         print("[Overwrite] Bypassing reviews_collected_at skip-cache; existing DB rows will be updated via UPSERT.")
 
@@ -765,6 +772,7 @@ def main() -> None:
                 )
                 conn = get_connection(args.db)
                 try:
+                    # Phase A 결과를 DB에 저장해 search_queries를 누적 병합합니다.
                     upserted_places = upsert_restaurants(conn, new_places, query=args.query)
                     stats = get_db_stats(conn)
                 finally:
@@ -849,6 +857,7 @@ def main() -> None:
                         query=args.query,
                         mark_reviews_collected=True,
                     )
+                    # Phase B 수집 완료 후 짧은 트랜잭션으로 리뷰를 DB에 저장합니다.
                     upserted_rev, stale_cnt = upsert_reviews(conn, review_records)
                     stats = get_db_stats(conn)
                 finally:

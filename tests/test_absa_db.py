@@ -1,0 +1,229 @@
+"""Automated unit and integration tests for absa_db and migrate_to_sqlite."""
+
+import json
+import os
+import tempfile
+import unittest
+
+from absa_common import ASPECTS
+from absa_db import (
+    complete_analysis_run,
+    create_or_reuse_analysis_run,
+    export_table_to_jsonl,
+    get_connection,
+    get_db_stats,
+    get_labeled_reviews,
+    get_pending_reviews,
+    get_restaurants,
+    get_reviews_for_analysis,
+    init_db,
+    update_priority_scores,
+    upsert_restaurants,
+    upsert_review_labels,
+    upsert_review_predictions,
+    upsert_reviews,
+)
+from migrate_to_sqlite import import_sample_csv, migrate_legacy_files
+
+
+def _sample_labels(val: str = "positive") -> dict:
+    return {a: val for a in ASPECTS}
+
+
+class TestAbsaDb(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "test_absa.db")
+        init_db(self.db_path)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_schema_meta_and_wal_concurrent_read(self) -> None:
+        conn1 = get_connection(self.db_path)
+        conn2 = get_connection(self.db_path)
+        try:
+            ver = conn1.execute("SELECT version FROM schema_meta").fetchone()["version"]
+            self.assertEqual(ver, 1)
+
+            mode = conn1.execute("PRAGMA journal_mode;").fetchone()[0]
+            self.assertEqual(mode.lower(), "wal")
+
+            upsert_restaurants(conn1, [{"place_id": "p1", "restaurant_name": "식당A"}])
+            upsert_reviews(conn1, [{"review_id": "r1", "place_id": "p1", "text": "맛있어요"}])
+
+            # Hold an active write transaction on conn1 and verify conn2 reads cleanly
+            conn1.execute("BEGIN IMMEDIATE")
+            conn1.execute(
+                "UPDATE restaurants SET visitor_review_count = 10 WHERE place_id = 'p1'"
+            )
+            cnt = conn2.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]
+            self.assertEqual(cnt, 1)
+            conn1.commit()
+        finally:
+            conn1.close()
+            conn2.close()
+
+    def test_restaurant_upsert_queries_merge_and_skip_cache(self) -> None:
+        conn = get_connection(self.db_path)
+        try:
+            upsert_restaurants(
+                conn,
+                [{"place_id": "p1", "restaurant_name": "강남맛집", "category": "한식"}],
+                query="강남역 음식점",
+            )
+            upsert_restaurants(
+                conn,
+                [{"place_id": "p1", "restaurant_name": "강남맛집", "visitor_review_count": 42}],
+                query="신논현역 맛집",
+                mark_reviews_collected=True,
+            )
+            rows = get_restaurants(conn)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["category"], "한식")
+            self.assertEqual(rows[0]["visitor_review_count"], 42)
+            self.assertEqual(
+                json.loads(rows[0]["search_queries_json"]),
+                ["강남역 음식점", "신논현역 맛집"],
+            )
+            self.assertIsNotNone(rows[0]["reviews_collected_at"])
+            self.assertEqual(len(get_restaurants(conn, only_uncollected=True)), 0)
+        finally:
+            conn.close()
+
+    def test_review_dedup_pii_and_staleness_propagation(self) -> None:
+        conn = get_connection(self.db_path)
+        try:
+            upserted, stale = upsert_reviews(
+                conn,
+                [
+                    {"review_id": "r1", "place_id": "p1", "restaurant_name": "식당A", "text": "전화 010-1234-5678 맛있어요"},
+                    {"review_id": "r_empty", "place_id": "p1", "restaurant_name": "식당A", "text": "   "},
+                ],
+            )
+            self.assertEqual(upserted, 1)
+            self.assertEqual(stale, 0)
+
+            upsert_review_labels(
+                conn,
+                [{"review_id": "r1", "labels": _sample_labels("positive"), "model": "gemma4"}],
+            )
+            run_id, _ = create_or_reuse_analysis_run(conn, "outputs/model", "kcelectra", "ckpt1", False)
+            rev = get_reviews_for_analysis(conn, run_id, False)[0]
+            upsert_review_predictions(
+                conn,
+                run_id,
+                [
+                    {
+                        "review_id": "r1",
+                        "text_hash": rev["text_hash"],
+                        "predictions": _sample_labels("positive"),
+                        "confidence": {a: 0.95 for a in ASPECTS},
+                    }
+                ],
+            )
+            complete_analysis_run(conn, run_id)
+
+            # Metadata-only update must NOT mark stale
+            _, stale_meta = upsert_reviews(
+                conn,
+                [
+                    {
+                        "review_id": "r1",
+                        "place_id": "p1",
+                        "restaurant_name": "식당A",
+                        "text": "전화 010-1234-5678 맛있어요",
+                        "owner_reply": "감사합니다",
+                    }
+                ],
+            )
+            self.assertEqual(stale_meta, 0)
+            self.assertEqual(len(get_pending_reviews(conn)), 0)
+            self.assertEqual(len(get_labeled_reviews(conn, include_stale=False)), 1)
+
+            # Text modification MUST mark review_labels and review_predictions stale
+            _, stale_edit = upsert_reviews(
+                conn,
+                [
+                    {
+                        "review_id": "r1",
+                        "place_id": "p1",
+                        "restaurant_name": "식당A",
+                        "text": "다시 와보니 맛이 변해서 실망했어요",
+                    }
+                ],
+            )
+            self.assertEqual(stale_edit, 1)
+            self.assertEqual(len(get_pending_reviews(conn)), 1)
+            self.assertEqual(len(get_labeled_reviews(conn, include_stale=False)), 0)
+
+            # Incremental analysis run picks up stale prediction
+            reused_id, is_reused = create_or_reuse_analysis_run(
+                conn, "outputs/model", "kcelectra", "ckpt1", incremental=True
+            )
+            self.assertTrue(is_reused)
+            self.assertEqual(reused_id, run_id)
+            to_score = get_reviews_for_analysis(conn, reused_id, incremental=True)
+            self.assertEqual([r["review_id"] for r in to_score], ["r1"])
+        finally:
+            conn.close()
+
+    def test_priority_score_60_40_handoff(self) -> None:
+        conn = get_connection(self.db_path)
+        try:
+            upsert_reviews(
+                conn,
+                [
+                    {"review_id": f"r{i}", "place_id": "p1", "restaurant_name": "식당A", "text": f"리뷰 {i}"}
+                    for i in range(5)
+                ],
+            )
+            update_priority_scores(conn, {"r3": 12.0, "r1": 1.0})
+            pending = get_pending_reviews(conn, limit=2)
+            self.assertEqual([r["review_id"] for r in pending], ["r3", "r1"])
+        finally:
+            conn.close()
+
+    def test_idempotent_legacy_migration_and_export(self) -> None:
+        collected_dir = os.path.join(self.tmp.name, "collected")
+        os.makedirs(collected_dir, exist_ok=True)
+        labeled_path = os.path.join(self.tmp.name, "labeled_reviews.jsonl")
+
+        with open(os.path.join(collected_dir, "raw_places.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"place_id": "p1", "restaurant_name": "테스트식당", "query": "강남역"}) + "\n")
+        with open(os.path.join(collected_dir, "raw_reviews.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"review_id": "r1", "place_id": "p1", "restaurant_name": "테스트식당", "text": "좋아요"}) + "\n")
+            f.write(json.dumps({"review_id": "r2", "place_id": "p_orphan", "restaurant_name": "고아식당", "text": "괜찮아요"}) + "\n")
+        with open(labeled_path, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"review_id": "r1", "labels": _sample_labels("positive"), "model": "gemma4"}) + "\n")
+            f.write(json.dumps({"review_id": "syn1", "labels": _sample_labels("negative"), "is_synthetic": True}) + "\n")
+
+        s1 = migrate_legacy_files(self.db_path, collected_dir, labeled_path)
+        s2 = migrate_legacy_files(self.db_path, collected_dir, labeled_path)
+        self.assertEqual(s1, s2)
+        self.assertEqual(s2["restaurants"], 2)
+        self.assertEqual(s2["reviews"], 2)
+        self.assertEqual(s2["labeled_fresh"], 1)
+
+        export_path = os.path.join(self.tmp.name, "exported.jsonl")
+        conn = get_connection(self.db_path)
+        try:
+            n = export_table_to_jsonl(conn, "labeled_reviews", export_path)
+            self.assertEqual(n, 1)
+        finally:
+            conn.close()
+
+    def test_sample_csv_import(self) -> None:
+        csv_path = os.path.join(self.tmp.name, "sample.csv")
+        with open(csv_path, "w", encoding="utf-8") as f:
+            f.write("review_id,restaurant_name,text\n")
+            f.write("s1,김치찌개집,국물이 진하고 맛있어요\n")
+            f.write("s2,스시집,가격은 비싼데 신선해요\n")
+        stats = import_sample_csv(self.db_path, csv_path)
+        self.assertEqual(stats["restaurants"], 2)
+        self.assertEqual(stats["reviews"], 2)
+        self.assertEqual(stats["pending_reviews"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

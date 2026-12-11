@@ -1,0 +1,282 @@
+"""Stage 1: Bootstrap 6-aspect 4-class sentiment labels using local Ollama Gemma 4."""
+
+import argparse
+import json
+import os
+import sys
+from typing import Any, Dict, List, Optional, Set
+
+import requests
+from tqdm import tqdm
+
+from absa_common import ASPECTS, LABELS, load_reviews
+from absa_db import (
+    DEFAULT_DB_PATH,
+    get_all_reviews,
+    get_connection,
+    get_db_stats,
+    get_pending_reviews,
+    init_db,
+    upsert_review_labels,
+)
+
+DEFAULT_PRIMARY_MODEL = "gemma4:12b-it-qat"
+DEFAULT_FALLBACK_MODEL = "gemma4:e4b-it-qat"
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
+DEFAULT_NUM_CTX = 2048
+
+JSON_SCHEMA = {
+    "type": "object",
+    "properties": {
+        aspect: {"type": "string", "enum": LABELS} for aspect in ASPECTS
+    },
+    "required": ASPECTS,
+    "additionalProperties": False,
+}
+
+SYSTEM_PROMPT = (
+    "You are an expert Korean restaurant review annotator.\n"
+    "Analyze the given Korean restaurant review and classify each of the 6 aspects:\n"
+    "- taste (맛: food flavor, seasoning, quality)\n"
+    "- portion (양: serving size, quantity)\n"
+    "- price (가격: price level, cost-performance / 가성비)\n"
+    "- cleanliness (청결도: hygiene, cleanliness of table/utensils/kitchen/restroom)\n"
+    "- atmosphere (분위기: interior, noise, seating comfort, vibe)\n"
+    "- kindness (친절도: staff/owner friendliness, service attitude)\n\n"
+    "For EACH aspect, output exactly one label from:\n"
+    '- "not_mentioned": the aspect is not mentioned or implied in the review\n'
+    '- "positive": only positive sentiment is expressed for this aspect\n'
+    '- "negative": only negative sentiment is expressed for this aspect\n'
+    '- "mixed": BOTH explicit positive and explicit negative sentiments appear for this SAME aspect '
+    '(e.g., "김치찌개는 맛있는데 반찬이 짜다" -> taste: "mixed"). '
+    'Do NOT use "mixed" for purely neutral/average phrasing like "평범하다", "보통이다", or "적당하다"; '
+    'treat neutral/average phrasing without clear praise or complaint as "not_mentioned".\n\n'
+    "Return ONLY valid JSON matching the required schema."
+)
+
+
+def fetch_installed_models(ollama_url: str, timeout: int = 10) -> Set[str]:
+    """Query local Ollama /api/tags and return installed model names."""
+    url = f"{ollama_url.rstrip('/')}/api/tags"
+    try:
+        resp = requests.get(url, timeout=timeout)
+        resp.raise_for_status()
+        data = resp.json()
+        return {m["name"] for m in data.get("models", []) if "name" in m}
+    except requests.RequestException as exc:
+        print(
+            f"[ERROR] Cannot reach Ollama at {ollama_url}: {exc}\n"
+            "        Ensure Ollama is running (e.g., `ollama serve`)."
+        )
+        sys.exit(1)
+
+
+def select_initial_model(
+    installed: Set[str], primary: str, fallback: str
+) -> str:
+    """Select primary model if installed, otherwise fall back if available."""
+    if primary in installed:
+        print(f"[Ollama] Selected primary model: {primary}")
+        return primary
+    if fallback in installed:
+        print(
+            f"[WARNING] Primary model '{primary}' not found locally. "
+            f"Falling back to '{fallback}'."
+        )
+        return fallback
+    print(
+        f"[ERROR] Neither primary ('{primary}') nor fallback ('{fallback}') "
+        f"is installed in Ollama.\n"
+        f"        Installed models: {sorted(installed) if installed else 'none'}\n"
+        f"        Run: `ollama pull {primary}` or `ollama pull {fallback}`"
+    )
+    sys.exit(1)
+
+
+def validate_labels(obj: Any) -> Optional[Dict[str, str]]:
+    """Validate that parsed JSON contains all 6 aspects with valid 4-class labels."""
+    if not isinstance(obj, dict):
+        return None
+    if set(obj.keys()) != set(ASPECTS):
+        return None
+    cleaned: Dict[str, str] = {}
+    for aspect in ASPECTS:
+        val = obj.get(aspect)
+        if val not in LABELS:
+            return None
+        cleaned[aspect] = val
+    return cleaned
+
+
+def call_ollama_label(
+    ollama_url: str,
+    model_name: str,
+    review_text: str,
+    num_ctx: int,
+    timeout: int = 240,
+) -> Dict[str, str]:
+    """Send a single review to Ollama /api/chat with JSON schema enforcement."""
+    url = f"{ollama_url.rstrip('/')}/api/chat"
+    payload = {
+        "model": model_name,
+        "stream": False,
+        "think": False,
+        "format": JSON_SCHEMA,
+        "options": {"num_ctx": num_ctx, "temperature": 0.0},
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": f"Review:\n{review_text}"},
+        ],
+    }
+    resp = requests.post(url, json=payload, timeout=timeout)
+    resp.raise_for_status()
+    content = resp.json().get("message", {}).get("content", "")
+    parsed = json.loads(content)
+    validated = validate_labels(parsed)
+    if validated is None:
+        raise ValueError(f"Schema validation failed for response: {content[:200]}")
+    return validated
+
+
+def unload_ollama_model(ollama_url: str, model_name: str) -> None:
+    """Ask Ollama to unload model from VRAM (keep_alive=0) before Stage 2 training."""
+    try:
+        requests.post(
+            f"{ollama_url.rstrip('/')}/api/generate",
+            json={"model": model_name, "keep_alive": 0},
+            timeout=10,
+        )
+        print(f"[Ollama] Unloaded '{model_name}' from VRAM.")
+    except requests.RequestException:
+        pass
+
+
+def load_completed_ids(output_path: str) -> Set[str]:
+    """Read already labeled review_ids from an existing JSONL file for resume."""
+    completed: Set[str] = set()
+    if not os.path.exists(output_path):
+        return completed
+    with open(output_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+                if "review_id" in rec:
+                    completed.add(str(rec["review_id"]))
+            except json.JSONDecodeError:
+                continue
+    return completed
+
+
+def parse_args() -> argparse.Namespace:
+    """Parse CLI arguments for 01_label_ollama.py."""
+    parser = argparse.ArgumentParser(
+        description="Stage 1: Label restaurant reviews via local Ollama Gemma 4."
+    )
+    parser.add_argument("--input", type=str, default="data/sample_reviews.csv")
+    parser.add_argument("--output", type=str, default="outputs/labeled_reviews.jsonl")
+    parser.add_argument("--db", type=str, default=DEFAULT_DB_PATH, help="SQLite database path")
+    parser.add_argument("--ollama-url", type=str, default=DEFAULT_OLLAMA_URL)
+    parser.add_argument("--ollama-model", type=str, default=DEFAULT_PRIMARY_MODEL)
+    parser.add_argument("--fallback-model", type=str, default=DEFAULT_FALLBACK_MODEL)
+    parser.add_argument("--num-ctx", type=int, default=DEFAULT_NUM_CTX)
+    parser.add_argument("--text-col", type=str, default="text")
+    parser.add_argument("--restaurant-col", type=str, default="restaurant_name")
+    parser.add_argument("--id-col", type=str, default="review_id")
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--max-retries", type=int, default=3)
+    parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument(
+        "--unload-after",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    """Run incremental Ollama labeling against SQLite with schema validation and fallback."""
+    args = parse_args()
+    init_db(args.db)
+
+    conn = get_connection(args.db)
+    try:
+        stats = get_db_stats(conn)
+        if args.overwrite:
+            pending = get_all_reviews(conn, limit=args.limit)
+        else:
+            pending = get_pending_reviews(conn, limit=args.limit, include_stale=True)
+    finally:
+        conn.close()
+
+    print(
+        f"[Labeling] DB reviews={stats['reviews']}, Fresh={stats['labeled_fresh']}, "
+        f"Stale={stats['labeled_stale']}, Selected pending={len(pending)}"
+    )
+
+    if not pending:
+        print("[Labeling] All target reviews are already labeled.")
+        return
+
+    installed = fetch_installed_models(args.ollama_url)
+    active_model = select_initial_model(
+        installed, args.ollama_model, args.fallback_model
+    )
+
+    success_count = 0
+    fail_count = 0
+
+    for rec in tqdm(pending, desc=f"Labeling ({active_model})"):
+        labels: Optional[Dict[str, str]] = None
+        for attempt in range(1, args.max_retries + 1):
+            try:
+                labels = call_ollama_label(
+                    args.ollama_url, active_model, rec["text"], args.num_ctx
+                )
+                break
+            except (requests.RequestException, json.JSONDecodeError, ValueError) as exc:
+                if (
+                    isinstance(exc, requests.RequestException)
+                    and active_model != args.fallback_model
+                    and args.fallback_model in installed
+                ):
+                    print(
+                        f"\n[WARNING] Primary model '{active_model}' failed ({exc}). "
+                        f"Switching to fallback '{args.fallback_model}'."
+                    )
+                    active_model = args.fallback_model
+                elif attempt == args.max_retries:
+                    print(
+                        f"\n[WARNING] Skipped review_id={rec['review_id']} "
+                        f"after {args.max_retries} retries: {exc}"
+                    )
+
+        if labels is not None:
+            out_rec = {
+                "review_id": rec["review_id"],
+                "labels": labels,
+                "model": active_model,
+                "label_source": "ollama",
+                "labeled_text_hash": rec.get("text_hash", ""),
+            }
+            conn = get_connection(args.db)
+            try:
+                upsert_review_labels(conn, [out_rec])
+            finally:
+                conn.close()
+            success_count += 1
+        else:
+            fail_count += 1
+
+    print(
+        f"[Done] Labeled {success_count} reviews, failed {fail_count}. "
+        f"Saved to: {args.db}"
+    )
+    if args.unload_after:
+        unload_ollama_model(args.ollama_url, active_model)
+
+
+if __name__ == "__main__":
+    main()

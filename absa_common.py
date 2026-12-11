@@ -1,0 +1,385 @@
+"""Shared constants, hardware/seed utilities, I/O, dataset, and multi-head ELECTRA model."""
+
+import json
+import os
+import random
+import re
+import sys
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn as nn
+from sklearn.metrics import accuracy_score, classification_report, f1_score
+from sklearn.model_selection import train_test_split
+from torch.utils.data import DataLoader, Dataset
+from transformers import AutoModel
+
+PHONE_RE = re.compile(r"(?:0\d{1,2}[-.\s]?\d{3,4}[-.\s]?\d{4}|\b1[568]\d{2}[-.\s]?\d{4}\b)")
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def mask_pii(text: str) -> str:
+    """Mask Korean phone numbers and email addresses in text."""
+    if not text:
+        return ""
+    masked = PHONE_RE.sub("[PHONE]", text)
+    masked = EMAIL_RE.sub("[EMAIL]", masked)
+    return masked
+
+ASPECTS = ["taste", "portion", "price", "cleanliness", "atmosphere", "kindness"]
+ASPECT_KR = {
+    "taste": "맛",
+    "portion": "양",
+    "price": "가격",
+    "cleanliness": "청결도",
+    "atmosphere": "분위기",
+    "kindness": "친절도",
+}
+
+LABELS = ["not_mentioned", "positive", "negative", "mixed"]
+LABEL2ID = {label: idx for idx, label in enumerate(LABELS)}
+ID2LABEL = {idx: label for idx, label in enumerate(LABELS)}
+
+DEFAULT_ELECTRA_MODEL = "beomi/KcELECTRA-base-v2022"
+DEFAULT_MAX_LEN = 128
+
+
+def set_seed(seed: int = 42) -> None:
+    """Set deterministic random seeds across Python, NumPy, and PyTorch."""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def get_compute_device() -> torch.device:
+    """Return CUDA device if available and log hardware info, otherwise fall back to CPU."""
+    if torch.cuda.is_available():
+        device = torch.device("cuda:0")
+        name = torch.cuda.get_device_name(0)
+        cc = torch.cuda.get_device_capability(0)
+        vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+        print(
+            f"[GPU] Using {name} (Compute Capability {cc[0]}.{cc[1]}, "
+            f"{vram_gb:.1f} GB VRAM)"
+        )
+        return device
+    print("[WARNING] CUDA GPU not detected. Falling back to CPU execution.")
+    return torch.device("cpu")
+
+
+def load_reviews(
+    filepath: str,
+    text_col: str = "text",
+    restaurant_col: str = "restaurant_name",
+    id_col: str = "review_id",
+) -> List[Dict[str, str]]:
+    """Load collected reviews from CSV or JSONL with null/empty text filtering."""
+    if not os.path.exists(filepath):
+        raise FileNotFoundError(
+            f"Input review file not found: {filepath} "
+            f"(abs: {os.path.abspath(filepath)})"
+        )
+
+    ext = os.path.splitext(filepath)[1].lower()
+    if ext == ".jsonl":
+        df = pd.read_json(filepath, lines=True)
+    elif ext in {".csv", ".tsv"}:
+        sep = "\t" if ext == ".tsv" else ","
+        df = pd.read_csv(filepath, sep=sep)
+    else:
+        raise ValueError(f"Unsupported input format '{ext}'. Use .csv, .tsv, or .jsonl.")
+
+    if text_col not in df.columns:
+        raise ValueError(
+            f"Required text column '{text_col}' not found in {filepath}. "
+            f"Available columns: {list(df.columns)}"
+        )
+
+    initial_len = len(df)
+    df = df.dropna(subset=[text_col]).copy()
+    df[text_col] = df[text_col].astype(str).str.strip()
+    df = df[df[text_col] != ""].reset_index(drop=True)
+    dropped = initial_len - len(df)
+    if dropped > 0:
+        print(f"[Data] Filtered {dropped} empty/null review rows ({initial_len} -> {len(df)}).")
+
+    records: List[Dict[str, str]] = []
+    for idx, row in df.iterrows():
+        rid = str(row[id_col]) if id_col in df.columns and pd.notna(row[id_col]) else f"row_{idx:05d}"
+        rest = (
+            str(row[restaurant_col])
+            if restaurant_col in df.columns and pd.notna(row[restaurant_col])
+            else "default_restaurant"
+        )
+        rec_out: Dict[str, Any] = {
+            "review_id": rid,
+            "restaurant_name": rest,
+            "text": str(row[text_col]),
+        }
+        if "place_id" in df.columns and pd.notna(row["place_id"]):
+            rec_out["place_id"] = str(row["place_id"])
+        if "selection_source" in df.columns and pd.notna(row["selection_source"]):
+            rec_out["selection_source"] = str(row["selection_source"])
+        if "is_synthetic" in df.columns and pd.notna(row["is_synthetic"]):
+            rec_out["is_synthetic"] = bool(row["is_synthetic"])
+        records.append(rec_out)
+    return records
+
+
+class LabeledABSADataset(Dataset):
+    """PyTorch Dataset holding tokenized reviews and 6-aspect integer labels."""
+
+    def __init__(
+        self,
+        records: List[Dict[str, Any]],
+        tokenizer: Any,
+        max_len: int,
+    ) -> None:
+        self.records = records
+        texts = [r["text"] for r in records]
+        enc = tokenizer(
+            texts,
+            truncation=True,
+            padding="max_length",
+            max_length=max_len,
+            return_tensors="pt",
+        )
+        self.input_ids = enc["input_ids"]
+        self.attention_mask = enc["attention_mask"]
+        self.labels = {
+            aspect: torch.tensor(
+                [LABEL2ID[r["labels"][aspect]] for r in records], dtype=torch.long
+            )
+            for aspect in ASPECTS
+        }
+
+    def __len__(self) -> int:
+        return len(self.records)
+
+    def __getitem__(self, idx: int) -> Dict[str, Any]:
+        return {
+            "input_ids": self.input_ids[idx],
+            "attention_mask": self.attention_mask[idx],
+            "labels": {aspect: self.labels[aspect][idx] for aspect in ASPECTS},
+        }
+
+
+def load_labeled_jsonl(filepath: str, min_records: int = 10) -> List[Dict[str, Any]]:
+    """Load and deduplicate Stage 1 labeled JSONL records."""
+    if not os.path.exists(filepath):
+        print(
+            f"[ERROR] Labeled dataset not found: {filepath}\n"
+            "        Run 01_label_ollama.py first to generate labeled data."
+        )
+        sys.exit(1)
+
+    records: List[Dict[str, Any]] = []
+    seen_texts = set()
+    with open(filepath, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            rec = json.loads(line)
+            text = str(rec.get("text", "")).strip()
+            labels = rec.get("labels", {})
+            if not text or text in seen_texts:
+                continue
+            if not all(aspect in labels and labels[aspect] in LABEL2ID for aspect in ASPECTS):
+                continue
+            seen_texts.add(text)
+            records.append(rec)
+
+    if len(records) < min_records:
+        print(
+            f"[ERROR] Insufficient valid labeled records ({len(records)}). "
+            f"Need at least {min_records} records."
+        )
+        sys.exit(1)
+    return records
+
+
+def split_train_val_test_safe(
+    records: List[Dict[str, Any]],
+    seed: int = 42,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Split records so validation and test contain ONLY unbiased random real reviews.
+
+    Records with ``is_synthetic=True`` or ``selection_source='prioritized'`` are
+    assigned strictly to the training split.
+    """
+    unbiased_real = [
+        r
+        for r in records
+        if not bool(r.get("is_synthetic", False))
+        and r.get("selection_source", "random") != "prioritized"
+    ]
+    train_only = [
+        r
+        for r in records
+        if bool(r.get("is_synthetic", False))
+        or r.get("selection_source", "random") == "prioritized"
+    ]
+
+    if len(unbiased_real) >= 10:
+        train_base, temp_recs = train_test_split(
+            unbiased_real, test_size=0.3, random_state=seed
+        )
+        val_recs, test_recs = train_test_split(
+            temp_recs, test_size=0.5, random_state=seed
+        )
+    else:
+        # Fallback if dataset has too few unbiased rows
+        train_base, temp_recs = train_test_split(
+            records, test_size=0.3, random_state=seed
+        )
+        val_recs, test_recs = train_test_split(
+            temp_recs, test_size=0.5, random_state=seed
+        )
+        train_only = []
+
+    train_recs = list(train_base) + train_only
+    rng = random.Random(seed)
+    rng.shuffle(train_recs)
+    return train_recs, val_recs, test_recs
+
+
+def compute_aspect_class_weights(
+    records: List[Dict[str, Any]],
+    max_weight: float = 5.0,
+) -> Dict[str, torch.Tensor]:
+    """Compute clamped inverse-frequency class weights per aspect for imbalanced data."""
+    total = len(records)
+    num_classes = len(LABELS)
+    weights: Dict[str, torch.Tensor] = {}
+
+    for aspect in ASPECTS:
+        counts = [0] * num_classes
+        for rec in records:
+            counts[LABEL2ID[rec["labels"][aspect]]] += 1
+        aspect_w = []
+        for cnt in counts:
+            if cnt <= 0:
+                aspect_w.append(1.0)
+            else:
+                raw_w = total / (num_classes * cnt)
+                aspect_w.append(float(min(max_weight, max(1.0, raw_w))))
+        weights[aspect] = torch.tensor(aspect_w, dtype=torch.float32)
+
+    return weights
+
+
+class MultiHeadElectraClassifier(nn.Module):
+    """Single-pass multi-head 4-class classifier over a shared Korean ELECTRA encoder."""
+
+    def __init__(
+        self,
+        model_name: str = DEFAULT_ELECTRA_MODEL,
+        aspects: Optional[List[str]] = None,
+        num_classes: int = len(LABELS),
+        dropout_rate: float = 0.2,
+    ) -> None:
+        super().__init__()
+        self.aspects = aspects or list(ASPECTS)
+        self.encoder = AutoModel.from_pretrained(model_name)
+        hidden_size = self.encoder.config.hidden_size
+        self.dropout = nn.Dropout(dropout_rate)
+        self.heads = nn.ModuleDict(
+            {aspect: nn.Linear(hidden_size, num_classes) for aspect in self.aspects}
+        )
+
+    def forward(
+        self, input_ids: torch.Tensor, attention_mask: torch.Tensor
+    ) -> Dict[str, torch.Tensor]:
+        outputs = self.encoder(input_ids=input_ids, attention_mask=attention_mask)
+        cls_repr = self.dropout(outputs.last_hidden_state[:, 0, :])
+        return {aspect: head(cls_repr) for aspect, head in self.heads.items()}
+
+
+def evaluate_model(
+    model: MultiHeadElectraClassifier,
+    loader: DataLoader,
+    device: torch.device,
+    use_bf16: bool,
+    criteria: Optional[Dict[str, nn.Module]] = None,
+) -> Tuple[float, Dict[str, Any], Dict[str, np.ndarray], Dict[str, np.ndarray]]:
+    """Evaluate multi-head model and return loss, per-aspect metrics, y_true, y_pred."""
+    model.eval()
+    default_criterion = nn.CrossEntropyLoss()
+    total_loss = 0.0
+    y_true: Dict[str, List[int]] = {a: [] for a in ASPECTS}
+    y_pred: Dict[str, List[int]] = {a: [] for a in ASPECTS}
+
+    with torch.no_grad():
+        for batch in loader:
+            input_ids = batch["input_ids"].to(device)
+            attention_mask = batch["attention_mask"].to(device)
+            with torch.amp.autocast(
+                device_type=device.type,
+                dtype=torch.bfloat16,
+                enabled=(device.type == "cuda" and use_bf16),
+            ):
+                logits = model(input_ids, attention_mask)
+                loss = sum(
+                    (criteria[a] if criteria else default_criterion)(
+                        logits[a], batch["labels"][a].to(device)
+                    )
+                    for a in ASPECTS
+                ) / len(ASPECTS)
+            total_loss += loss.item() * input_ids.size(0)
+
+            for a in ASPECTS:
+                preds = torch.argmax(logits[a], dim=-1).cpu().tolist()
+                trues = batch["labels"][a].cpu().tolist()
+                y_pred[a].extend(preds)
+                y_true[a].extend(trues)
+
+    avg_loss = total_loss / len(loader.dataset)
+    metrics: Dict[str, Any] = {"loss": avg_loss, "aspects": {}}
+    f1_list = []
+    acc_list = []
+
+    y_true_np = {a: np.array(y_true[a]) for a in ASPECTS}
+    y_pred_np = {a: np.array(y_pred[a]) for a in ASPECTS}
+
+    for a in ASPECTS:
+        acc = float(accuracy_score(y_true_np[a], y_pred_np[a]))
+        macro_f1 = float(
+            f1_score(y_true_np[a], y_pred_np[a], average="macro", zero_division=0)
+        )
+        report = classification_report(
+            y_true_np[a],
+            y_pred_np[a],
+            labels=list(range(len(LABELS))),
+            target_names=LABELS,
+            output_dict=True,
+            zero_division=0,
+        )
+        metrics["aspects"][a] = {
+            "accuracy": acc,
+            "macro_f1": macro_f1,
+            "classification_report": report,
+        }
+        f1_list.append(macro_f1)
+        acc_list.append(acc)
+
+    metrics["mean_accuracy"] = float(np.mean(acc_list))
+    metrics["mean_macro_f1"] = float(np.mean(f1_list))
+    return avg_loss, metrics, y_true_np, y_pred_np
+
+
+def save_json(path: str, data: Any) -> None:
+    """Write JSON data to disk with UTF-8 encoding."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def load_json(path: str) -> Any:
+    """Read UTF-8 JSON data from disk."""
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)

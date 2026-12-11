@@ -1,0 +1,38 @@
+# Virtual environments & Python caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# SQLite databases & WAL files
+*.db
+*.db-wal
+*.db-shm
+
+# Raw collected data & large outputs (never commit scraped reviews or weights)
+data/collected/
+outputs/model/
+outputs/analysis/
+outputs/budget/
+outputs/labeled_reviews.jsonl
+outputs/augmented_reviews.jsonl
+outputs/audit/audit_report.json
+outputs/audit/hard_samples.*
+
+# Model weights & binaries
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.pkl
+*.h5
+
+# Environment & OS
+.env
+.env.*
+.DS_Store
+.vscode/
+.idea/

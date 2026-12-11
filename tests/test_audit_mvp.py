@@ -1,0 +1,125 @@
+"""Automated unit tests for 07_audit_mvp.py."""
+
+import importlib.util
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+
+from absa_common import ASPECTS
+from absa_db import (
+    complete_analysis_run,
+    create_or_reuse_analysis_run,
+    get_connection,
+    init_db,
+    upsert_restaurants,
+    upsert_review_labels,
+    upsert_review_predictions,
+    upsert_reviews,
+)
+
+_SPEC = importlib.util.spec_from_file_location(
+    "audit_mvp",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "07_audit_mvp.py"),
+)
+audit_mvp = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(audit_mvp)
+
+
+class TestAuditMvp(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "audit_test.db")
+        self.out_dir = os.path.join(self.tmp.name, "audit_out")
+        init_db(self.db_path)
+
+        conn = get_connection(self.db_path)
+        try:
+            upsert_restaurants(conn, [{"place_id": "p1", "restaurant_name": "테스트식당"}])
+            upsert_reviews(
+                conn,
+                [
+                    {"review_id": "r1", "place_id": "p1", "restaurant_name": "테스트식당", "text": "맛있어요"},
+                    {"review_id": "r2", "place_id": "p1", "restaurant_name": "테스트식당", "text": "너무 아쉽고 별로였어요"},
+                ],
+            )
+            upsert_review_labels(
+                conn,
+                [
+                    {"review_id": "r1", "labels": {a: "positive" for a in ASPECTS}, "model": "gemma4"},
+                    {"review_id": "r2", "labels": {**{a: "not_mentioned" for a in ASPECTS}, "taste": "negative"}, "model": "gemma4"},
+                ],
+            )
+            run_id, _ = create_or_reuse_analysis_run(conn, "outputs/model", "kcelectra", "ckpt", False)
+            r1_hash = conn.execute("SELECT text_hash FROM reviews WHERE review_id='r1'").fetchone()[0]
+            r2_hash = conn.execute("SELECT text_hash FROM reviews WHERE review_id='r2'").fetchone()[0]
+            upsert_review_predictions(
+                conn,
+                run_id,
+                [
+                    {
+                        "review_id": "r1",
+                        "text_hash": r1_hash,
+                        "predictions": {a: "positive" for a in ASPECTS},
+                        "confidence": {a: 0.95 for a in ASPECTS},
+                    },
+                    {
+                        "review_id": "r2",
+                        "text_hash": r2_hash,
+                        "predictions": {a: "not_mentioned" for a in ASPECTS},
+                        "confidence": {a: 0.55 for a in ASPECTS},
+                    },
+                ],
+            )
+            complete_analysis_run(conn, run_id)
+        finally:
+            conn.close()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_readonly_connection_blocks_writes(self) -> None:
+        ro = audit_mvp.get_readonly_connection(self.db_path)
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                ro.execute("DELETE FROM reviews")
+        finally:
+            ro.close()
+
+    def test_audit_dimensions_and_skip_model_eval(self) -> None:
+        ro = audit_mvp.get_readonly_connection(self.db_path)
+        try:
+            cons = audit_mvp.audit_consistency(ro, os.path.join(self.tmp.name, "missing_analysis"))
+            self.assertTrue(cons["passed"])
+
+            contr = audit_mvp.audit_contradictions(ro)
+            self.assertEqual(contr["teacher_student_disagreements"], 1)
+            self.assertEqual(contr["cue_contradictions"], 1)
+
+            err = audit_mvp.audit_errors(ro, os.path.join(self.tmp.name, "missing_model"))
+            self.assertEqual(err["short_texts_lt10"], 1)
+            self.assertFalse(err["checkpoint_valid"])
+
+            conf = audit_mvp.audit_conflicts(ro)
+            self.assertEqual(conf["synthetic_in_db"], 0)
+
+            perf, details = audit_mvp.audit_performance(ro, "missing", skip_model_eval=True)
+            self.assertTrue(perf["skipped"])
+            self.assertEqual(details, {})
+
+            eff = audit_mvp.audit_efficiency(ro, self.db_path, None)
+            self.assertEqual(eff["priority_vs_random_neg_mixed_yield"]["mode"], "retrospective_cue_fallback")
+
+            ld = audit_mvp.audit_learning_difficulty(ro, perf, details, pipeline_dir=".")
+            self.assertGreater(ld["code_complexity"]["total_scripts"], 0)
+
+            hard_cnt = audit_mvp.export_hard_samples(ro, details, self.out_dir)
+            self.assertEqual(hard_cnt, 1)
+            self.assertTrue(os.path.exists(os.path.join(self.out_dir, "hard_samples.csv")))
+        finally:
+            ro.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

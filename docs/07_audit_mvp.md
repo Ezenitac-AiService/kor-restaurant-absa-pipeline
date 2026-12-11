@@ -40,14 +40,14 @@ flowchart TD
 
 | 번호 | 관점 | 점검 내용 |
 |------|------|-----------|
-| 1 | **일관성 (`Consistency`)** | 스키마 버전, FK 무결성, enum 유효성, `restaurant_summary.json` 수치 일치 |
+| 1 | **일관성 (`Consistency`)** | `schema_meta(version=2)`, FK 무결성, enum 유효성, `restaurant_summary.json` 수치 일치 |
 | 2 | **모순 (`Contradiction`)** | 교사(Gemma 4)-학생(KcELECTRA) 불일치율, 부정 단서(`NEGATIVE_MIXED_CUES`) 미포착 건수 |
 | 3 | **오류 (`Error`)** | 고아 리뷰, 빈 텍스트, 10자 미만 단문, 미마스킹 PII(`PHONE_RE`/`EMAIL_RE`), 체크포인트 유효성 |
-| 4 | **충돌 (`Conflict`)** | DB 내 합성 데이터(`syn_`) 유입 여부, 중복 ID, `stale` 해시 불일치, 분할 겹침 |
-| 5 | **성능 (`Performance`)** | 홀드아웃 Test셋 6×4 Precision/Recall/F1, 혼동행렬, 신뢰도 구간별 캘리브레이션 |
+| 4 | **충돌 (`Conflict`)** | DB 내 합성 데이터(`syn_`) 유입 여부, 중복 ID, `stale` 해시 불일치, `split_ids.json` 기준 분할 겹침·누락 |
+| 5 | **성능 (`Performance`)** | `split_ids.json` 고정 홀드아웃 Test셋 4클래스 `Macro-F1` · `Balanced Accuracy` · `Acc`, 혼동행렬, 캘리브레이션 |
 | 6 | **최신성 (`Freshness`)** | 데이터 `is_stale` 비율 + 2026.12 라이브러리·방법론 트렌드(Soft-label, Dual Filtering 등) 대조 |
 | 7 | **가치 (`Value`)** | 실행 가능한 부정/복합 인사이트가 포착된 매장 비율 |
-| 8 | **효율 (`Efficiency`)** | 매장당 리뷰 수, DB 용량, LLM 대비 KcELECTRA 추론 가속비(791.3x), 우선순위 적중률 |
+| 8 | **효율 (`Efficiency`)** | 매장당 리뷰 수, DB 용량, LLM 순차(1건) 대비 KcELECTRA 배치(64건) 추론 가속비, 우선순위 적중률 |
 | 9 | **학습 난이도 (`Learning Difficulty`)** | ML 클래스 불균형 + 파이썬 AST 코드 복잡도 + **성능×최신성×교안 난이도 3자 절충표** |
 
 ---

@@ -1,6 +1,6 @@
 # MVP Comprehensive Audit & Evaluation Report
 
-- **Generated At**: 2026-12-11T07:12:02+00:00
+- **Generated At**: 2026-12-11T07:26:57+00:00
 - **Database**: `data/absa.db` (7.43 MB)
 
 ## 1. Executive Scorecard (9 Dimensions)
@@ -14,8 +14,8 @@
 | 5. Performance | test=248, macro_f1=0.6974, bal_acc=79.08%, acc=94.83% |
 | 6. Freshness (2026.12) | stale=0/1652, Python 3.12.16, PyTorch 2.15.0+cu132 |
 | 7. Value | 25/31 restaurants (80.7%) have actionable neg/mix signals |
-| 8. Efficiency | 124.02 rev/place, LLM 2.0s/rev vs KcELECTRA 370.22 rev/s (740.4x) |
-| 9. Learning Difficulty | slots<30=12, slots<100=12, code=5344 LOC (11 files) |
+| 8. Efficiency | 124.02 rev/place, LLM 2.0s/rev vs KcELECTRA 376.69 rev/s (753.4x) |
+| 9. Learning Difficulty | slots<30=12, slots<100=12, code=5352 LOC (11 files) |
 
 ## 2. Per-Aspect & Per-Class Performance (Held-Out Real Test Split)
 
@@ -33,6 +33,6 @@
 | Stage | Performance | Dec 2026 Currency | Trainee Learning Difficulty | Verdict |
 |-------|-------------|-------------------|---------------------------|---------|
 | 00_collect_naver.py | High (filter-chip + API interception) | High (Playwright network interception) | High (895 LOC, 23 CLI flags, Playwright listeners) | Instructor Appendix — exceeds beginner ceiling; keep for demo/reference |
-| absa_db.py + migrate | High (WAL, UPSERT, staleness tracking) | High (SQLite 3.53 WAL, no heavy ORM) | Medium-High (932 LOC repository, pure stdlib sqlite3) | Instructor-provided storage module; trainees learn SQLite patterns |
+| absa_db.py + migrate | High (WAL, UPSERT, staleness tracking) | High (SQLite 3.53 WAL, no heavy ORM) | Medium-High (933 LOC repository, pure stdlib sqlite3) | Instructor-provided storage module; trainees learn SQLite patterns |
 | 01_label_ollama.py | High (Gemma 4 12B QAT + structured JSON) | High (local QAT LLM + fallback) | Low-Medium (277 LOC, clean REST + JSON schema) | Curriculum sweet spot (Core Lab; run on team RTX 3060 server) |
-| 02_train + 03_analyze | Macro-F1 0.6974, Bal-Acc 79.08%, Acc 94.83%, 370.22 rev/s (batch=64) | High (PyTorch 2.15 + native bf16 guard + KcELECTRA) | Low-Medium (224-244 LOC, standard PyTorch loop) | Curriculum sweet spot (Core Lab; runs on CPU/CUDA 12.x/Ampere+) |
+| 02_train + 03_analyze | Macro-F1 0.6974, Bal-Acc 79.08%, Acc 94.83%, 376.69 rev/s (batch=64) | High (PyTorch 2.15 + native bf16 guard + KcELECTRA) | Low-Medium (224-244 LOC, standard PyTorch loop) | Curriculum sweet spot (Core Lab; runs on Ubuntu RTX 3060 CUDA 13.x / Ampere+ or CPU) |

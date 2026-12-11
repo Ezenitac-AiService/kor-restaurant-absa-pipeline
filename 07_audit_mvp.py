@@ -901,7 +901,7 @@ def audit_learning_difficulty(
             "performance": perf_summary,
             "currency_2026": "High (PyTorch 2.15 bf16 AMP + KcELECTRA)",
             "trainee_difficulty": f"Low-Medium ({loc_02}-{loc_03} LOC, standard PyTorch loop)",
-            "verdict": "Curriculum sweet spot (next lesson: Focal Loss / Label Smoothing)",
+            "verdict": "Curriculum sweet spot (Core Lab; runs on Ubuntu RTX 3060 CUDA 13.x / Ampere+ or CPU)",
         },
     ]
 

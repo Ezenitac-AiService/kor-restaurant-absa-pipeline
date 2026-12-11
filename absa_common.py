@@ -295,22 +295,23 @@ def split_train_val_test_safe(
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Split records so validation and test contain ONLY unbiased random real reviews.
 
-    Records with ``is_synthetic=True`` or ``selection_source='prioritized'`` are
-    assigned strictly to the training split to prevent test-set representativeness bias.
+    Records with ``is_synthetic=True`` or ``selection_source != 'random'``
+    (e.g., ``'prioritized'`` or ``'unselected'``) are assigned strictly to the
+    training split to prevent test-set representativeness bias.
     Uses rare-class-preserving stratification on ``unbiased_real`` with safe fallback.
     """
-    # 1) 합성 데이터(is_synthetic)와 우선선별 데이터(prioritized)는 검증/테스트셋에서 제외합니다.
+    # 1) 합성 데이터(is_synthetic)와 비무작위 데이터(prioritized/unselected)는 검증/테스트셋에서 제외합니다.
     unbiased_real = [
         r
         for r in records
         if not bool(r.get("is_synthetic", False))
-        and r.get("selection_source", "random") != "prioritized"
+        and r.get("selection_source", "random") == "random"
     ]
     train_only = [
         r
         for r in records
         if bool(r.get("is_synthetic", False))
-        or r.get("selection_source", "random") == "prioritized"
+        or r.get("selection_source", "random") != "random"
     ]
 
     if len(unbiased_real) >= 10:
@@ -447,7 +448,13 @@ def evaluate_model(
             warnings.filterwarnings("ignore", message="y_pred contains classes not in y_true")
             bal_acc = float(balanced_accuracy_score(y_true_np[a], y_pred_np[a]))
         macro_f1 = float(
-            f1_score(y_true_np[a], y_pred_np[a], average="macro", zero_division=0)
+            f1_score(
+                y_true_np[a],
+                y_pred_np[a],
+                labels=list(range(len(LABELS))),
+                average="macro",
+                zero_division=0,
+            )
         )
         report = classification_report(
             y_true_np[a],

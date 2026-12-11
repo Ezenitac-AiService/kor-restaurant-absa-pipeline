@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     sort_order TEXT DEFAULT '',
     voted_keywords_json TEXT DEFAULT '[]',
     priority_score REAL NOT NULL DEFAULT 0.0,
-    selection_source TEXT NOT NULL DEFAULT 'random',
+    selection_source TEXT NOT NULL DEFAULT 'random' CHECK (selection_source IN ('random', 'prioritized', 'unselected')),
     first_seen_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (place_id) REFERENCES restaurants(place_id) ON DELETE RESTRICT
@@ -589,7 +589,8 @@ def update_priority_scores(conn: sqlite3.Connection, scores: Dict[str, float]) -
         conn.execute(
             """
             UPDATE reviews
-            SET priority_score = 0.0
+            SET priority_score = 0.0,
+                selection_source = 'unselected'
             WHERE review_id IN (SELECT review_id FROM v_pending_reviews)
             """
         )

@@ -267,39 +267,52 @@ class TestAbsaDb(unittest.TestCase):
         try:
             raw.executescript(
                 """
-                CREATE TABLE schema_meta (version INTEGER PRIMARY KEY, description TEXT DEFAULT '', applied_at TEXT NOT NULL);
+                CREATE TABLE schema_meta (
+                    version INTEGER PRIMARY KEY,
+                    description TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                );
                 INSERT INTO schema_meta (version, description, applied_at) VALUES (1, 'v1', '2026-01-01T00:00:00+00:00');
                 CREATE TABLE restaurants (
                     place_id TEXT PRIMARY KEY,
                     restaurant_name TEXT NOT NULL,
                     category TEXT DEFAULT '',
                     address TEXT DEFAULT '',
-                    url TEXT DEFAULT '',
-                    visitor_review_count INTEGER DEFAULT 0,
-                    blog_review_count INTEGER DEFAULT 0,
-                    queries_json TEXT DEFAULT '[]',
-                    last_collected_at TEXT
+                    road_address TEXT DEFAULT '',
+                    latitude REAL,
+                    longitude REAL,
+                    visitor_review_count INTEGER,
+                    blog_review_count INTEGER,
+                    source_url TEXT DEFAULT '',
+                    business_hours_json TEXT DEFAULT '[]',
+                    keyword_stats_json TEXT DEFAULT '[]',
+                    search_queries_json TEXT DEFAULT '[]',
+                    reviews_collected_at TEXT,
+                    first_seen_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 );
-                INSERT INTO restaurants (place_id, restaurant_name) VALUES ('p1', '식당1');
+                INSERT INTO restaurants (place_id, restaurant_name, first_seen_at, updated_at)
+                VALUES ('p1', '식당1', '2026-01-01', '2026-01-01');
                 CREATE TABLE reviews (
                     review_id TEXT PRIMARY KEY,
                     place_id TEXT NOT NULL,
-                    restaurant_name TEXT NOT NULL,
                     text TEXT NOT NULL,
                     text_hash TEXT NOT NULL,
-                    author_id TEXT DEFAULT '',
-                    visit_date TEXT DEFAULT '',
-                    chip_keyword TEXT DEFAULT '',
-                    sort_order TEXT DEFAULT '',
                     owner_reply TEXT DEFAULT '',
+                    visit_date TEXT DEFAULT '',
+                    visit_count INTEGER,
+                    media_count INTEGER DEFAULT 0,
+                    sort_order TEXT DEFAULT '',
+                    voted_keywords_json TEXT DEFAULT '[]',
                     priority_score REAL NOT NULL DEFAULT 0.0,
-                    first_seen_at TEXT NOT NULL DEFAULT '',
-                    last_seen_at TEXT NOT NULL DEFAULT ''
+                    first_seen_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (place_id) REFERENCES restaurants(place_id) ON DELETE RESTRICT
                 );
-                INSERT INTO reviews (review_id, place_id, restaurant_name, text, text_hash, priority_score, first_seen_at, last_seen_at)
-                VALUES ('r_rand', 'p1', '식당1', '좋아요', 'h1', 0.0, '2026-01-01', '2026-01-01');
-                INSERT INTO reviews (review_id, place_id, restaurant_name, text, text_hash, priority_score, first_seen_at, last_seen_at)
-                VALUES ('r_prio', 'p1', '식당1', '비싸요', 'h2', 12.5, '2026-01-01', '2026-01-01');
+                INSERT INTO reviews (review_id, place_id, text, text_hash, priority_score, first_seen_at, updated_at)
+                VALUES ('r_rand', 'p1', '좋아요', 'h1', 0.0, '2026-01-01', '2026-01-01');
+                INSERT INTO reviews (review_id, place_id, text, text_hash, priority_score, first_seen_at, updated_at)
+                VALUES ('r_prio', 'p1', '비싸요', 'h2', 12.5, '2026-01-01', '2026-01-01');
                 """
             )
             raw.commit()
@@ -319,6 +332,42 @@ class TestAbsaDb(unittest.TestCase):
             self.assertEqual(rows["r_prio"], "prioritized")
         finally:
             conn.close()
+
+    def test_update_priority_scores_resets_unselected_and_isolates(self) -> None:
+        conn = get_connection(self.db_path)
+        try:
+            upsert_restaurants(conn, [{"place_id": "p1", "restaurant_name": "식당1"}])
+            reviews = [
+                {"review_id": f"r_{i}", "place_id": "p1", "text": f"리뷰 본문 {i} 맛있어요"}
+                for i in range(12)
+            ]
+            upsert_reviews(conn, reviews)
+            # Batch 1: r_0 prioritized
+            update_priority_scores(conn, {"r_0": 15.0, "r_1": 1.0})
+            # Batch 2: r_0 is NOT picked -> must become 'unselected', r_2..r_11 random
+            update_priority_scores(conn, {f"r_{i}": 1.0 for i in range(2, 12)})
+            src_map = {
+                row["review_id"]: row["selection_source"]
+                for row in conn.execute("SELECT review_id, selection_source FROM reviews").fetchall()
+            }
+            self.assertEqual(src_map["r_0"], "unselected")
+            self.assertEqual(src_map["r_1"], "unselected")
+            self.assertEqual(src_map["r_2"], "random")
+
+            upsert_review_labels(
+                conn,
+                [{"review_id": r["review_id"], "labels": _sample_labels("positive"), "model": "gemma4"} for r in reviews],
+            )
+            labeled = get_labeled_reviews(conn)
+        finally:
+            conn.close()
+
+        tr, va, te = split_train_val_test_safe(labeled, seed=42)
+        va_te_ids = {r["review_id"] for r in va} | {r["review_id"] for r in te}
+        self.assertNotIn("r_0", va_te_ids)
+        self.assertNotIn("r_1", va_te_ids)
+        self.assertIn("r_0", {r["review_id"] for r in tr})
+        self.assertIn("r_1", {r["review_id"] for r in tr})
 
     def test_init_db_closes_connection(self) -> None:
         import sqlite3

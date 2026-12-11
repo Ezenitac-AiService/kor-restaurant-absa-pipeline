@@ -53,7 +53,9 @@ classDiagram
 |------|------|----------------------------------|
 | `ASPECTS` / `LABELS` | 상수 | `taste, portion, price, cleanliness, atmosphere, kindness` × `not_mentioned, positive, negative, mixed` |
 | `mask_pii(text)` | 함수 | 한국어 전화번호(`010-...`)와 이메일을 `[PHONE]`, `[EMAIL]`로 치환해 개인정보 유출 방지 |
-| `split_train_val_test_safe()` | 함수 | `is_synthetic=True` 또는 `selection_source="prioritized"` 데이터는 **무조건 Train에만** 넣고 Val/Test는 순수 실데이터만 사용 |
+| `split_train_val_test_safe()` | 함수 | `is_synthetic=True` 또는 `selection_source != "random"`(`"prioritized"`, `"unselected"`)은 **Train에만** 넣고, `Val`/`Test`는 순수 무작위 실데이터를 희소 클래스 보존형 층화 분할(`stratify`, 소규모 안전 폴백 포함) |
+| `supports_native_bf16()` | 함수 | `compute_capability >= 8.0` (Ampere 이상, 예: RTX 3060)에서만 네이티브 `bfloat16` AMP를 허용해 구형 GPU 에뮬레이션 오작동 방지 |
+| `evaluate_model()` | 함수 | `labels=[0, 1, 2, 3]` 고정 4클래스 `Macro-F1`과 `Balanced Accuracy`(`balanced_accuracy_score`)를 함께 산출 |
 | `compute_aspect_class_weights()` | 함수 | 빈도가 적은 클래스(`negative`, `mixed`)의 손실 비중을 높이되, 폭주를 막기 위해 최대 `5.0`으로 제한(clamp) |
 | `MultiHeadElectraClassifier` | 클래스 | `beomi/KcELECTRA-base-v2022` 인코더 1개 위에 `nn.ModuleDict`로 6개 선형 헤드를 얹어 한 번에 6속성을 동시 분류 |
 
@@ -64,9 +66,9 @@ classDiagram
 1. **1단계: 공통 상수와 안전장치 만들기**
    - `ASPECTS`, `LABELS`, `LABEL2ID`를 먼저 고정해 모든 스크립트가 같은 숫자 매핑(`0~3`)을 쓰도록 합니다.
    - `set_seed(42)`로 실험 재현성을 확보하고, `mask_pii()`로 원문 저장 전 개인정보를 가립니다.
-2. **2단계: 데이터 누수(Leakage) 막기**
-   - 단순 `train_test_split()`을 쓰면 합성 리뷰나 우선순위 편향 리뷰가 검증/테스트셋에 섞여 점수가 가짜로 높아집니다.
-   - `split_train_val_test_safe()`는 먼저 `unbiased_real`과 `train_only`를 분리한 뒤, `unbiased_real`만 70/15/15로 나눕니다.
+2. **2단계: 테스트셋 대표성 편향 방지 & 희소 클래스 층화 분할**
+   - 단순 `train_test_split()`을 쓰면 합성 리뷰나 불만 단서로 우선선별된 리뷰(`prioritized`)가 검증/테스트셋에 섞여 **대표성 편향(Representativeness Bias)**을 일으킵니다.
+   - `split_train_val_test_safe()`는 먼저 `unbiased_real`(`random` 실데이터만)과 `train_only`를 분리한 뒤, `unbiased_real`만 희소 `(속성, 라벨)` 키 기반 층화 분할(`min_count >= 4` 병합 및 소규모 비층화 폴백)로 70/15/15로 나눕니다.
 3. **3단계: Multi-Head 모델 얹기**
    - 속성마다 BERT 모델을 6개 학습하면 VRAM과 시간이 6배로 듭니다.
    - 대신 인코더의 `[CLS]` 벡터(768차원) 1개를 뽑아 6개의 `nn.Linear(768, 4)` 헤드에 동시에 통과시킵니다.

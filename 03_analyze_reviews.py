@@ -1,4 +1,9 @@
 """Stage 3: Batch inference and per-restaurant aspect summary reporting."""
+# ============================================================================
+# [3단계: 일괄·증분 추론] 03_analyze_reviews.py
+# - 역할: 학습된 KcELECTRA 모델로 전체(또는 --incremental 신규/stale) 리뷰를 추론해
+#         DB(analysis_runs/review_predictions)에 저장하고 매장별 요약 리포트를 생성합니다.
+# ============================================================================
 
 import argparse
 import json
@@ -34,6 +39,7 @@ from absa_db import (
 )
 
 
+# [CLI 파서] --db, --model-dir, --output-dir, --incremental 옵션을 파싱합니다.
 def parse_args() -> argparse.Namespace:
     """Parse CLI arguments for 03_analyze_reviews.py."""
     parser = argparse.ArgumentParser(
@@ -47,6 +53,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# [진입점] DB에서 추론 대상을 읽어 배치 추론 후 DB 저장 및 매장별 요약 리포트를 출력합니다.
 def main() -> None:
     """Run batch inference and aggregate per-restaurant aspect sentiment ratios."""
     args = parse_args()

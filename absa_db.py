@@ -1,4 +1,11 @@
 """SQLite persistence layer for ABSA restaurants, reviews, labels, and analysis runs."""
+# ============================================================================
+# [저장소 계층] absa_db.py
+# - 역할: SQLite3(WAL 모드, 외래키 강제) 기반의 구조화된 영속성 계층입니다.
+# - 핵심 개념: DELETE+INSERT 방식인 INSERT OR REPLACE 대신 ON CONFLICT DO UPDATE를
+#              사용해 자식 테이블 연쇄 삭제를 막고, 본문(text_hash) 변경 시에만
+#              is_stale=1을 전파하여 불필요한 LLM 재라벨링을 방지합니다.
+# ============================================================================
 
 import csv
 import hashlib
@@ -146,21 +153,25 @@ WHERE rp.run_id = (
 """
 
 
+# [시간 유틸] 현재 UTC 시각을 ISO-8601 문자열로 반환합니다.
 def utc_now_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format."""
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+# [변경 감지] 정규화된 리뷰 본문의 SHA-256 해시를 계산해 내용 수정 여부를 판별합니다.
 def compute_text_hash(text: str) -> str:
     """Return SHA-256 hex digest of normalized UTF-8 text."""
     return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()
 
 
+# [정규화] 수집·마이그레이션 시 동일하게 PII 마스킹 및 앞뒤 공백 제거를 수행합니다.
 def normalize_review_text(raw_text: str) -> str:
     """Normalize and PII-mask review text consistently across collection and migration."""
     return mask_pii(raw_text or "").strip()
 
 
+# [DB 연결] WAL 모드(동시 읽기), 30초 busy_timeout, 외래키(FK) 강제가 켜진 SQLite 연결을 엽니다.
 def get_connection(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
     """Open a SQLite connection configured with WAL mode, busy timeout, and foreign keys."""
     parent = os.path.dirname(os.path.abspath(db_path))
@@ -175,6 +186,7 @@ def get_connection(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
     return conn
 
 
+# [초기화] 테이블·인덱스·뷰(v_pending_reviews, v_latest_predictions)와 schema_meta 버전(1)을 생성합니다.
 def init_db(db_path: str = DEFAULT_DB_PATH) -> None:
     """Initialize SQLite schema, indexes, views, and schema_meta version row."""
     with get_connection(db_path) as conn:
@@ -189,6 +201,7 @@ def init_db(db_path: str = DEFAULT_DB_PATH) -> None:
         )
 
 
+# [안내] DB가 비어 있는데 기존 JSONL 파일이 남아 있으면 migrate_to_sqlite.py 실행 안내를 출력합니다.
 def check_empty_db_with_legacy(
     conn: sqlite3.Connection,
     collected_dir: str = "data/collected",
@@ -269,6 +282,7 @@ def _to_int_or_none(val: Any) -> Optional[int]:
         return None
 
 
+# [매장 UPSERT] place_id 충돌 시 삭제 없이 제자리 갱신하며, search_queries_json에 검색어를 중복 없이 병합합니다.
 def upsert_restaurants(
     conn: sqlite3.Connection,
     restaurants: List[Dict[str, Any]],
@@ -371,6 +385,7 @@ def upsert_restaurants(
     return count
 
 
+# [매장 조회] 미수집 매장(reviews_collected_at IS NULL) 또는 지정 place_id 목록을 조회합니다.
 def get_restaurants(
     conn: sqlite3.Connection,
     place_ids: Optional[List[str]] = None,
@@ -393,6 +408,7 @@ def get_restaurants(
     return [dict(r) for r in rows]
 
 
+# [리뷰 UPSERT] 부모 매장 stub을 보장하고, 본문(text_hash)이 바뀐 경우에만 라벨/예측에 is_stale=1을 전파합니다.
 def upsert_reviews(
     conn: sqlite3.Connection,
     reviews: List[Dict[str, Any]],
@@ -500,6 +516,7 @@ def upsert_reviews(
     return upserted, stale_marked
 
 
+# [대기 리뷰 조회] priority_score DESC 순으로 미라벨 또는 stale 리뷰를 가져옵니다.
 def get_pending_reviews(
     conn: sqlite3.Connection,
     limit: Optional[int] = None,
@@ -543,6 +560,7 @@ def get_all_reviews(conn: sqlite3.Connection, limit: Optional[int] = None) -> Li
     return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
+# [우선순위 마킹] 대기 리뷰 점수를 0.0으로 초기화한 뒤 05단계에서 선별한 60:40 배치에 양수 점수를 기록합니다.
 def update_priority_scores(conn: sqlite3.Connection, scores: Dict[str, float]) -> int:
     """Reset pending priority_score to 0.0 and assign positive scores to selected batch."""
     with conn:
@@ -562,6 +580,7 @@ def update_priority_scores(conn: sqlite3.Connection, scores: Dict[str, float]) -
     return len(scores)
 
 
+# [라벨 UPSERT] review_id당 1개의 대표 라벨을 저장/갱신하고 is_stale=0으로 복원합니다.
 def upsert_review_labels(conn: sqlite3.Connection, labels: List[Dict[str, Any]]) -> int:
     """In-place UPSERT for canonical 6-aspect review_labels, resetting is_stale=0."""
     if not labels:
@@ -625,6 +644,7 @@ def upsert_review_labels(conn: sqlite3.Connection, labels: List[Dict[str, Any]])
     return count
 
 
+# [학습 데이터 조회] 기본적으로 is_stale=0인 유효 라벨만 학습/진단용으로 불러옵니다.
 def get_labeled_reviews(
     conn: sqlite3.Connection,
     include_stale: bool = False,
@@ -674,6 +694,7 @@ def compute_checkpoint_hash(model_dir: str) -> str:
     return hashlib.sha256(os.path.abspath(model_dir).encode("utf-8")).hexdigest()
 
 
+# [실행 버전 관리] 새 AnalysisRun을 만들거나 --incremental 시 동일 체크포인트 최신 실행을 재사용합니다.
 def create_or_reuse_analysis_run(
     conn: sqlite3.Connection,
     model_dir: str,
@@ -710,6 +731,7 @@ def create_or_reuse_analysis_run(
     return run_id, False
 
 
+# [추론 대상 조회] 전체 유효 리뷰 또는 해당 run_id에서 누락·stale된 리뷰만 추론 대상으로 가져옵니다.
 def get_reviews_for_analysis(
     conn: sqlite3.Connection,
     run_id: int,
@@ -736,6 +758,7 @@ def get_reviews_for_analysis(
     return [dict(r) for r in rows]
 
 
+# [예측 저장] (run_id, review_id) 단위로 6속성 예측 라벨과 신뢰도(confidence)를 저장합니다.
 def upsert_review_predictions(
     conn: sqlite3.Connection,
     run_id: int,
@@ -864,6 +887,7 @@ def get_db_stats(conn: sqlite3.Connection) -> Dict[str, int]:
     }
 
 
+# [온디맨드 내보내기] 필요 시 DB 테이블을 JSONL 파일로 추출합니다.
 def export_table_to_jsonl(conn: sqlite3.Connection, target: str, output_path: str) -> int:
     """On-demand export of restaurants, reviews, labeled_reviews, or predictions to JSONL."""
     parent = os.path.dirname(os.path.abspath(output_path))
@@ -890,6 +914,7 @@ def export_table_to_jsonl(conn: sqlite3.Connection, target: str, output_path: st
     return len(rows)
 
 
+# [온디맨드 내보내기] 필요 시 리뷰 테이블을 UTF-8-SIG CSV로 추출합니다.
 def export_reviews_to_csv(conn: sqlite3.Connection, output_path: str) -> int:
     """On-demand export of reviews to UTF-8-SIG CSV."""
     parent = os.path.dirname(os.path.abspath(output_path))

@@ -1,4 +1,9 @@
 """Prioritize negative/mixed reviews for labeling and optionally augment sparse training slots."""
+# ============================================================================
+# [5단계: 60:40 우선 선별 및 합성 증강] 05_prioritize_and_augment.py
+# - 역할: (1) 부정/대조 단서 60% + 무작위 기준선 40% 비율로 priority_score를 마킹,
+#         (2) 극희소(negative/mixed) 슬롯용 학습 전용 합성 데이터를 생성합니다.
+# ============================================================================
 
 import argparse
 import hashlib
@@ -77,11 +82,13 @@ AUGMENT_SCHEMA = {
 }
 
 
+# [단서 점수화] 한국어 불만/대조 표현(NEGATIVE_MIXED_CUES) 포함 개수를 셉니다.
 def score_negative_mixed(text: str) -> int:
     """Count complaint/contrast cues in a Korean review text."""
     return sum(1 for cue in NEGATIVE_MIXED_CUES if cue in text)
 
 
+# [60:40 선별] 우선순위 후보 60% + 무작위 기준선 40%를 뽑아 DB priority_score에 기록합니다.
 def run_prioritize(
     db_path: str,
     target_total: int,
@@ -132,6 +139,7 @@ def _fetch_ollama_models(ollama_url: str) -> set:
     return {m["name"] for m in resp.json().get("models", []) if "name" in m}
 
 
+# [합성 증강] 희소 negative/mixed 슬롯을 채우는 학습 전용 리뷰를 생성하고 완료 시 Ollama VRAM을 언로드합니다.
 def run_augment(
     db_path: str,
     augment_out: str,
@@ -267,6 +275,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# [진입점] --mode(prioritize/augment/both)에 따라 우선 선별 또는 합성 증강을 실행합니다.
 def main() -> None:
     """Run prioritization and/or train-only augmentation."""
     args = parse_args()

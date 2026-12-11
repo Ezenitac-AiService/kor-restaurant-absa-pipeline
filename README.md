@@ -1,5 +1,12 @@
 # 한국어 음식점 리뷰 속성 기반 감성 분석(ABSA) 파이프라인 교안
 
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![PyTorch 2.15](https://img.shields.io/badge/PyTorch-2.15-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
+[![SQLite 3.53 WAL](https://img.shields.io/badge/SQLite-3.53%20WAL-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+[![License: MIT (Educational AS-IS)](https://img.shields.io/badge/License-MIT%20(Educational%20AS--IS)-green.svg)](LICENSE)
+[![Educational Use](https://img.shields.io/badge/Purpose-Educational%20%26%20Research-blue.svg)](#라이선스-및-이용-조건)
+[![No Maintenance](https://img.shields.io/badge/Maintenance-None%20(AS--IS)-lightgrey.svg)](LICENSE)
+
 로컬 LLM(**Gemma 4 12B QAT**)의 구조화 라벨링(Teacher)과 경량 한국어 인코더(**KcELECTRA-base-v2022**) 파인튜닝(Student)을 결합하고, **SQLite WAL 저장소**로 중복·갱신·증분 학습/분석을 관리하는 **6속성 × 4클래스 한국어 음식점 리뷰 ABSA(Aspect-Based Sentiment Analysis)** 교육용 파이프라인입니다.
 
 > [!IMPORTANT]
@@ -115,5 +122,7 @@ uv run python -m unittest discover -s tests -v
 
 ---
 
-## 라이선스
-본 프로젝트는 [MIT License](LICENSE)를 따릅니다.
+## 라이선스 및 이용 조건
+
+- 본 프로젝트는 **[MIT License](LICENSE)** 를 기반으로 **교육·학습 목적의 자유 이용**이 허용됩니다.
+- 본 자료와 코드는 **"있는 그대로(AS-IS)"** 배포되며, **어떠한 보증(Warranty)이나 지속적인 유지보수(Maintenance)·기술 지원도 제공하지 않습니다.**

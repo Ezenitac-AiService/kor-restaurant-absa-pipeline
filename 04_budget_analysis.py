@@ -1,4 +1,9 @@
 """Stage 4: Dataset sufficiency diagnostics and progressive learning-curve evaluation."""
+# ============================================================================
+# [4단계: 데이터 예산 진단] 04_budget_analysis.py
+# - 역할: 6x4=24개 슬롯의 클래스 분포를 진단(diagnose)하고, 25%->100% 점진적
+#         학습 곡선(learning-curve)으로 추가 라벨링 필요 여부를 판단합니다.
+# ============================================================================
 
 import argparse
 import os
@@ -30,6 +35,7 @@ from absa_common import (
 from absa_db import DEFAULT_DB_PATH, get_connection, get_labeled_reviews, init_db
 
 
+# [예산 진단] 6x4 슬롯 분포, 준비 등급(insufficient/pilot/production), RTX 3060 예상 시간을 계산합니다.
 def run_diagnose(
     records: List[Dict[str, Any]],
     output_dir: str,
@@ -109,6 +115,7 @@ def run_diagnose(
     return report
 
 
+# [학습 곡선] 고정 Val/Test 위에서 데이터를 25%->100%로 늘려가며 F1 수확 체감 여부를 판정합니다.
 def run_learning_curve(
     records: List[Dict[str, Any]],
     output_dir: str,
@@ -265,6 +272,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# [진입점] SQLite의 유효 라벨(is_stale=0)을 불러와 진단 또는 학습 곡선을 실행합니다.
 def main() -> None:
     """Execute sufficiency diagnostics and/or learning-curve evaluation."""
     args = parse_args()

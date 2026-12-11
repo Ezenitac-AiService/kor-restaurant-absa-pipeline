@@ -1,4 +1,10 @@
 """Shared constants, hardware/seed utilities, I/O, dataset, and multi-head ELECTRA model."""
+# ============================================================================
+# [공통 모듈] absa_common.py
+# - 역할: 6개 음식점 속성(맛·양·가격·청결·분위기·친절)과 4개 감성 클래스 상수,
+#         개인정보(전화번호/이메일) 마스킹, 누수 방지 데이터 분할,
+#         PyTorch Dataset 및 6-Head KcELECTRA 분류기 모델을 제공합니다.
+# ============================================================================
 
 import json
 import os
@@ -20,6 +26,7 @@ PHONE_RE = re.compile(r"(?:0\d{1,2}[-.\s]?\d{3,4}[-.\s]?\d{4}|\b1[568]\d{2}[-.\s
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
+# [보안/개인정보] 한국어 전화번호(010 등)와 이메일 주소를 [PHONE], [EMAIL]로 마스킹합니다.
 def mask_pii(text: str) -> str:
     """Mask Korean phone numbers and email addresses in text."""
     if not text:
@@ -46,6 +53,7 @@ DEFAULT_ELECTRA_MODEL = "beomi/KcELECTRA-base-v2022"
 DEFAULT_MAX_LEN = 128
 
 
+# [재현성] Python, NumPy, PyTorch의 난수 시드를 고정해 실험 결과를 재현 가능하게 합니다.
 def set_seed(seed: int = 42) -> None:
     """Set deterministic random seeds across Python, NumPy, and PyTorch."""
     random.seed(seed)
@@ -55,6 +63,7 @@ def set_seed(seed: int = 42) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+# [하드웨어] CUDA GPU(예: RTX 3060)가 있으면 사용하고, 없으면 CPU로 폴백합니다.
 def get_compute_device() -> torch.device:
     """Return CUDA device if available and log hardware info, otherwise fall back to CPU."""
     if torch.cuda.is_available():
@@ -71,6 +80,7 @@ def get_compute_device() -> torch.device:
     return torch.device("cpu")
 
 
+# [입력 로더] CSV 또는 JSONL 리뷰 파일을 읽어 빈 본문과 중복을 제거해 반환합니다.
 def load_reviews(
     filepath: str,
     text_col: str = "text",
@@ -130,6 +140,7 @@ def load_reviews(
     return records
 
 
+# [PyTorch Dataset] 리뷰 문장을 KcELECTRA 토큰 ID와 6개 속성 정답 텐서로 변환합니다.
 class LabeledABSADataset(Dataset):
     """PyTorch Dataset holding tokenized reviews and 6-aspect integer labels."""
 
@@ -168,6 +179,7 @@ class LabeledABSADataset(Dataset):
         }
 
 
+# [라벨 로더] 6속성 x 4클래스 스키마가 유효한 JSONL 레코드만 필터링해 불러옵니다.
 def load_labeled_jsonl(filepath: str, min_records: int = 10) -> List[Dict[str, Any]]:
     """Load and deduplicate Stage 1 labeled JSONL records."""
     if not os.path.exists(filepath):
@@ -203,6 +215,7 @@ def load_labeled_jsonl(filepath: str, min_records: int = 10) -> List[Dict[str, A
     return records
 
 
+# [누수 방지 분할] 합성(is_synthetic) 및 우선선별 샘플은 오직 Train에만 넣고 Val/Test는 순수 무작위 실데이터만 사용합니다.
 def split_train_val_test_safe(
     records: List[Dict[str, Any]],
     seed: int = 42,
@@ -248,6 +261,7 @@ def split_train_val_test_safe(
     return train_recs, val_recs, test_recs
 
 
+# [불균형 보정] 속성별 클래스 빈도의 역수로 가중치를 계산하되 폭주를 막기 위해 max_weight(5.0)로 제한합니다.
 def compute_aspect_class_weights(
     records: List[Dict[str, Any]],
     max_weight: float = 5.0,
@@ -273,6 +287,7 @@ def compute_aspect_class_weights(
     return weights
 
 
+# [핵심 모델] 1개의 KcELECTRA 인코더 위에 6개 속성별 독립 분류 헤드(Linear)를 얹은 Multi-Head 구조입니다.
 class MultiHeadElectraClassifier(nn.Module):
     """Single-pass multi-head 4-class classifier over a shared Korean ELECTRA encoder."""
 
@@ -300,6 +315,7 @@ class MultiHeadElectraClassifier(nn.Module):
         return {aspect: head(cls_repr) for aspect, head in self.heads.items()}
 
 
+# [평가] 검증/테스트셋에서 속성별 정확도, Macro-F1, 손실값을 계산합니다.
 def evaluate_model(
     model: MultiHeadElectraClassifier,
     loader: DataLoader,
@@ -372,6 +388,7 @@ def evaluate_model(
     return avg_loss, metrics, y_true_np, y_pred_np
 
 
+# [유틸] 딕셔너리 데이터를 UTF-8 JSON 파일로 저장합니다 (인자 순서: path, data).
 def save_json(path: str, data: Any) -> None:
     """Write JSON data to disk with UTF-8 encoding."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -379,6 +396,7 @@ def save_json(path: str, data: Any) -> None:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
+# [유틸] UTF-8 JSON 파일을 읽어 파이썬 객체로 반환합니다.
 def load_json(path: str) -> Any:
     """Read UTF-8 JSON data from disk."""
     with open(path, "r", encoding="utf-8") as f:

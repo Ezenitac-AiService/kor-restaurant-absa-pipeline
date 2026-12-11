@@ -1,4 +1,11 @@
 """Stage 0: Two-phase Naver Map place_id + rich Naver Place visitor review collector."""
+# ============================================================================
+# [0단계: 수집기] 00_collect_naver.py (교육·연구 목적 전용)
+# - 역할: Phase A(상권 매장 place_id 확보)와 Phase B(상세 리뷰 수집)로 나누어
+#         Playwright 네트워크 응답 인터셉션 및 필터칩 순회로 리뷰를 수집합니다.
+# - 안전장치: 매장 간 4~8초 쿨다운, 10곳마다 세션 휴식, 429/503 백오프,
+#             CAPTCHA/로그인 벽 감지 시 우회 없이 block_state.json 저장 후 즉시 중단.
+# ============================================================================
 
 import argparse
 from datetime import datetime, timezone
@@ -58,11 +65,13 @@ ASPECT_CHIP_KEYWORDS = (
 )
 
 
+# [예의 바른 지연] 요청 간 무작위 대기 시간을 두어 서버 부하를 줄입니다.
 def polite_sleep(min_delay: float, max_delay: float) -> None:
     """Sleep for a randomized polite interval between requests."""
     time.sleep(random.uniform(min_delay, max_delay))
 
 
+# [차단 감지] 403/429 응답이나 CAPTCHA·로그인 벽 문구가 나타나면 즉시 True를 반환합니다.
 def is_blocked_page(page: Page, status_code: Optional[int] = None) -> bool:
     """Detect whether Naver returned a CAPTCHA, login wall, or rate-limit block."""
     if status_code in (403, 429):
@@ -213,6 +222,7 @@ def export_reviews_csv(output_dir: str, reviews: List[Dict[str, Any]]) -> None:
     )
 
 
+# [Phase A] 네이버 지도 검색 결과에서 상권 음식점 목록과 place_id를 확보합니다.
 def collect_district_restaurants(
     page: Page,
     query: str,
@@ -315,6 +325,7 @@ def extract_rich_place_metadata(page: Page, place: Dict[str, str]) -> Dict[str, 
     return meta
 
 
+# [필터칩 탐색] 리뷰 상단의 메뉴/특징 키워드 버튼을 탐지해 추가 수집 경로를 확보합니다.
 def discover_filter_chips(page: Page, min_delay: float, max_delay: float) -> List[Dict[str, Any]]:
     """Discover menu/feature filter chips (label + integer count) above the review list."""
     try:
@@ -348,6 +359,7 @@ def discover_filter_chips(page: Page, min_delay: float, max_delay: float) -> Lis
     return chips
 
 
+# [필터칩 정렬] aspect-priority 전략에 따라 양·가격·청결·친절·분위기 관련 칩을 우선 정렬합니다.
 def order_filter_chips(chips: List[Dict[str, Any]], chip_order: str) -> List[Dict[str, Any]]:
     """Order discovered filter chips according to selection strategy."""
     if chip_order == "default":
@@ -444,6 +456,7 @@ def _paginate_reviews(
             break
 
 
+# [재실행 보호] 직전 차단 기록(block_state.json)이 15분 이내면 무리한 재접속을 막기 위해 대기/중단합니다.
 def check_block_cooldown(
     block_state_path: str, cooldown_min: int, ignore_cooldown: bool
 ) -> None:
@@ -491,6 +504,7 @@ def save_block_checkpoint(
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
 
+# [속도 제한] 매장 완료마다 4~8초 대기, 10곳마다 20~35초 세션 휴식을 적용합니다.
 def apply_place_cooldown(
     collected_in_run: int,
     idx: int,
@@ -512,6 +526,7 @@ def apply_place_cooldown(
         polite_sleep(place_cooldown_min, place_cooldown_max)
 
 
+# [Phase B] 단일 매장의 리뷰 탭을 열고 GraphQL 응답을 인터셉트해 구조화된 리뷰를 모읍니다.
 def collect_place_reviews(
     page: Page,
     place: Dict[str, str],
@@ -718,6 +733,7 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
+# [진입점] Phase A/B 실행 및 매장 단위로 짧은 SQLite UPSERT 커밋을 수행합니다.
 def main() -> None:
     """Run two-phase Naver Map/Place collection with direct SQLite persistence."""
     args = parse_args()

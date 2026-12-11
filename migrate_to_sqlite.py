@@ -1,4 +1,10 @@
 """Idempotent migration from legacy MVP JSONL/CSV files into SQLite and on-demand export CLI."""
+# ============================================================================
+# [데이터 적재·이관 CLI] migrate_to_sqlite.py
+# - 역할: (1) 훈련생 실습용 가상 샘플 CSV(--sample-csv) 적재,
+#         (2) 기존 MVP JSONL 파일의 멱등성(중복 없는) SQLite 이관,
+#         (3) 필요 시 DB 내용을 CSV/JSONL로 내보내는(--export) 도구입니다.
+# ============================================================================
 
 import argparse
 import hashlib
@@ -36,6 +42,7 @@ def _read_jsonl(path: str) -> List[Dict[str, Any]]:
     return rows
 
 
+# [레거시 이관] 기존 JSONL 파일들을 중복 없이 멱등성 있게 SQLite로 이관합니다 (합성 데이터 제외).
 def migrate_legacy_files(
     db_path: str = DEFAULT_DB_PATH,
     collected_dir: str = "data/collected",
@@ -122,6 +129,7 @@ def migrate_legacy_files(
     return stats
 
 
+# [훈련생 실습 적재] data/sample_reviews.csv를 읽어 SQLite에 가상 매장과 리뷰를 바로 적재합니다.
 def import_sample_csv(
     db_path: str = DEFAULT_DB_PATH,
     sample_csv: str = "data/sample_reviews.csv",
@@ -169,6 +177,7 @@ def import_sample_csv(
     return stats
 
 
+# [CLI 파서] --db, --sample-csv, --export, --export-out 인자를 정의합니다.
 def parse_args() -> argparse.Namespace:
     """Parse CLI arguments for migrate_to_sqlite.py."""
     parser = argparse.ArgumentParser(
@@ -197,6 +206,7 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
+# [진입점] 옵션에 따라 온디맨드 내보내기, 샘플 CSV 적재, 또는 레거시 JSONL 이관을 실행합니다.
 def main() -> None:
     """Run legacy migration or on-demand export."""
     args = parse_args()

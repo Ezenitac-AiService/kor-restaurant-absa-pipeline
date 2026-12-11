@@ -4,15 +4,24 @@
 
 > [!WARNING]
 > **교육·연구 목적 및 법적 준수 고지**
-> 본 모듈은 Playwright 네트워크 인터셉션과 예의 바른(Polite) 속도 제한 패턴을 학습하기 위한 교육용 예제입니다. 실제 서비스 대상 실행 시 이용약관, 저작권법(DB 제작자 권리), 부정경쟁방지법을 준수해야 하며, CAPTCHA/로그인 벽 우회나 상업적 대량 수집에 사용해서는 안 됩니다.
+> 본 모듈은 Playwright 네트워크 인터셉션과 예의 바른(Polite) 속도 제한 패턴을 학습하기 위한 교육용 예제입니다. 실제 서비스 대상 실행 시 이용약관, 저작권법(DB 제작자 권리), 부정경쟁방지법을 준수해야 하며, CAPTCHA/로그인 벽 우회나 상업적 대량 수집에 사용해서는 안 됩니다. 안전한 실습에는 `migrate_to_sqlite.py --sample-csv data/sample_reviews.csv`를 권장합니다.
 
-## 1. 학습 목표
-- 검색 목록(Phase A)과 상세 리뷰(Phase B)를 분리하는 **2단계 수집 아키텍처**를 이해합니다.
-- DOM 스크래핑 대신 Playwright `page.on("response")` **GraphQL/API 응답 인터셉션**을 활용하는 이유를 배웁니다.
-- 메뉴/특징 필터칩(`--use-filter-chips`) 순회로 단일 스크롤 한계를 넘어 리뷰 커버리지를 높이는 방법을 익힙니다.
-- `429`/`503` 백오프, 매장 간 쿨다운, 차단 시 즉시 중단(`block_state.json`) 등 **무우회(Zero-Bypass) 안전장치**를 이해합니다.
+## 1. 이 모듈은 왜 필요할까? (배경과 역할)
+현대 웹 서비스는 HTML에 리뷰를 미리 그려두지 않고 브라우저가 백그라운드에서 **GraphQL/JSON API**를 호출해 화면을 채웁니다.
+따라서 CSS 선택자만 긁는 방식은 HTML 구조가 조금만 바뀌어도 깨집니다. `00_collect_naver.py`는 브라우저의 네트워크 응답을 직접 가로채(**API 인터셉션**) 깨끗한 JSON 데이터를 얻고, **2단계 수집(Phase A: 매장 ID 확보 → Phase B: 리뷰 수집)**과 **예의 바른 속도 제한**을 결합한 수집기입니다.
 
-## 2. 동작 흐름 (Mermaid)
+---
+
+## 2. 파일의 기본 뼈대와 흐름 (Mermaid)
+
+```text
+00_collect_naver.py
+├── [1] 차단/지연 안전장치: polite_sleep(), is_blocked_page(), check_block_cooldown(), apply_place_cooldown()
+├── [2] JSON 파서: _extract_restaurants_from_json(), _normalize_review_item(), _extract_reviews_from_json()
+├── [3] Phase A (목록 수집): collect_district_restaurants()
+├── [4] Phase B (상세 수집): discover_filter_chips(), order_filter_chips(), _paginate_reviews(), collect_place_reviews()
+└── [5] 진입점: parse_args(), main() -> 매장별 짧은 SQLite UPSERT
+```
 
 ```mermaid
 sequenceDiagram
@@ -48,11 +57,33 @@ stateDiagram-v2
     Blocked --> [*]: "block_state.json 저장 후 즉시 종료 (exit 2, 우회 금지)"
 ```
 
-## 3. 핵심 설계 포인트
-- **`--overwrite` 안전 동작**: SQLite 전환 이후 `--overwrite`는 기존 DB를 삭제하지 않고 `reviews_collected_at` 스킵 캐시만 우회하여 최신 정보로 `UPSERT` 갱신합니다.
-- **짧은 트랜잭션 유지**: Playwright 대기/스크롤 중에는 DB 연결을 열지 않고, 매장 1곳 수집이 끝난 직후에만 짧게 `UPSERT` 커밋합니다.
+---
 
-## 4. 주요 실행 예시
+## 3. 핵심 구성요소 상세 해설
+
+| 함수 | 역할 | 훈련생 포인트 |
+|------|------|---------------|
+| `collect_district_restaurants()` | Phase A | 상권 검색어(`--query`)로 매장 `place_id` 목록만 먼저 확보 |
+| `discover_filter_chips()` | 필터칩 탐색 | "더보기" 스크롤 한계를 넘기 위해 리뷰 상단의 메뉴/특징 칩 버튼을 자동 탐색 |
+| `order_filter_chips()` | 칩 우선순위 | `aspect-priority` 모드로 양·가격·청결·친절·분위기 키워드 칩을 먼저 클릭 |
+| `collect_place_reviews()` | Phase B | 매장 1곳의 리뷰와 메타데이터(좌표, 영업시간, 답글, 방문일 등)를 구조화해 수집 |
+| `check_block_cooldown()` | 재실행 보호 | 이전 차단 후 15분 이내 재실행을 막아 계정/IP 보호 (`--ignore-block-cooldown` 제외) |
+
+---
+
+## 4. 단계별 완성 과정
+
+1. **1단계: Phase A/B 분리와 스킵 캐시**
+   - Phase A에서 `restaurants` 테이블에 `reviews_collected_at = NULL`로 매장을 먼저 넣고, Phase B는 `reviews_collected_at IS NULL`인 매장만 골라 수집한 뒤 완료 시각을 기록합니다.
+   - `--overwrite`는 DB를 지우지 않고 이 스킵 체크만 우회해 기존 정보를 `UPSERT`로 새로고침합니다.
+2. **2단계: 필터칩 순회와 중복 제거**
+   - `aspect-priority`로 최대 8개 칩을 순회하며 `pid::text` 기반 SHA-1 `review_id`를 만들어 칩 간 중복 리뷰를 자동 제거합니다.
+3. **3단계: 무우회(Zero-Bypass) 안전장치**
+   - 429/503은 최대 3회 지수 백오프로 재시도하고, CAPTCHA/403 감지 시 우회를 시도하지 않고 즉시 `block_state.json`을 저장한 뒤 `exit 2`로 종료합니다.
+
+---
+
+## 5. 실행 예시
 ```bash
 # 사전 준비: Chromium 설치
 uv run playwright install chromium
@@ -60,9 +91,17 @@ uv run playwright install chromium
 # Phase A: 상권 음식점 place_id 확보
 uv run 00_collect_naver.py --stage places-only --query "강남역 음식점" --max-restaurants 25
 
-# Phase B: 미수집 매장 리뷰 수집 (최신순 + 필터칩)
+# Phase B: 미수집 매장 리뷰 수집
 uv run 00_collect_naver.py --stage reviews-only --sort latest --max-restaurants 15 --max-reviews-per-place 200
 ```
 
 ---
-다음 단계: [1단계: Gemma 4 구조화 실버 라벨링 (`01_label_ollama.md`)](01_label_ollama.md)
+
+## 6. 자주 하는 실수 & FAQ
+- **Q. `Executable doesn't exist` 오류가 납니다.**
+  - `uv run playwright install chromium`을 먼저 실행해 주세요.
+- **Q. `--overwrite`를 주면 기존에 라벨링한 데이터도 날아가나요?**
+  - 아니요! SQLite 전환 이후 `--overwrite`는 절대 DB를 삭제하지 않고 재수집 `UPSERT`만 수행합니다.
+
+---
+다음 교안: [1단계: Gemma 4 구조화 실버 라벨링 (`01_label_ollama.md`)](01_label_ollama.md)

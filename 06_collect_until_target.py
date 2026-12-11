@@ -1,4 +1,9 @@
 """Stage 6: Target-driven iterative collection, prioritization, labeling, and diagnosis loop."""
+# ============================================================================
+# [6단계: 목표 달성 자동 루프] 06_collect_until_target.py
+# - 역할: 18개 핵심 슬롯의 최소 표본 수가 --target-min-class에 도달할 때까지
+#         00(수집) -> 05(선별) -> 01(라벨링) -> 04(진단) 루프를 자동 실행합니다.
+# ============================================================================
 
 import argparse
 import os
@@ -20,6 +25,7 @@ from absa_db import (
 CORE_LABELS = ("not_mentioned", "positive", "negative")
 
 
+# [진행도 집계] SQLite 유효 라벨 기준 18개 핵심 슬롯과 6개 mixed 슬롯의 최소 표본 수를 계산합니다.
 def _compute_slot_stats(db_path: str) -> Dict[str, Any]:
     """Compute minimum counts across the 18 core slots and 6 mixed slots from SQLite."""
     conn = get_connection(db_path)
@@ -46,6 +52,7 @@ def _compute_slot_stats(db_path: str) -> Dict[str, Any]:
     }
 
 
+# [서브프로세스 실행] 파이프라인 각 단계 스크립트를 순차 실행하고 종료 코드를 반환합니다.
 def _run_cmd(cmd: List[str]) -> int:
     print(f"\n[Loop] Running: {' '.join(cmd)}")
     proc = subprocess.run(cmd, check=False)
@@ -86,6 +93,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# [진입점] 목표 표본 도달 또는 상한 도달까지 00->05->01->04 루프를 오케스트레이션합니다.
 def main() -> None:
     """Run iterative collection, prioritization, labeling, and diagnosis until target or cap."""
     args = parse_args()

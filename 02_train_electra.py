@@ -1,4 +1,10 @@
 """Stage 2: Fine-tune and evaluate MultiHeadElectraClassifier on RTX 3060 CUDA."""
+# ============================================================================
+# [2단계: 모델 파인튜닝] 02_train_electra.py
+# - 역할: 교사(LLM)가 만든 실버 라벨로 경량 한국어 인코더(KcELECTRA)를 학습합니다.
+# - 핵심 포인트: 실데이터만으로 Val/Test를 구성해 데이터 누수를 막고,
+#                bfloat16 AMP, 클래스 가중치, 조기 종료(Early Stopping)를 적용합니다.
+# ============================================================================
 
 import argparse
 import os
@@ -29,6 +35,7 @@ from absa_common import (
 from absa_db import DEFAULT_DB_PATH, get_connection, get_labeled_reviews, init_db
 
 
+# [CLI 파서] 학습 하이퍼파라미터(--db, --augment-input, --epochs, --class-weights)를 파싱합니다.
 def parse_args() -> argparse.Namespace:
     """Parse CLI arguments for 02_train_electra.py."""
     parser = argparse.ArgumentParser(
@@ -49,6 +56,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# [진입점] 실데이터(is_stale=0) + 선택적 학습 전용 합성 데이터로 6-Head KcELECTRA를 파인튜닝합니다.
 def main() -> None:
     """Train, checkpoint, and evaluate the multi-head ELECTRA ABSA classifier."""
     args = parse_args()

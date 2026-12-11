@@ -1,4 +1,10 @@
 """Stage 1: Bootstrap 6-aspect 4-class sentiment labels using local Ollama Gemma 4."""
+# ============================================================================
+# [1단계: 실버 라벨링] 01_label_ollama.py
+# - 역할: SQLite의 미라벨/stale 리뷰(v_pending_reviews)를 우선순위 순으로 조회해
+#         로컬 Ollama(Gemma 4 12B QAT -> 폴백 e4b)로 6속성x4클래스 라벨링합니다.
+# - 핵심 포인트: JSON Schema 강제로 100% 형식 적합성 보장, 완료 후 VRAM 언로드.
+# ============================================================================
 
 import argparse
 import json
@@ -55,6 +61,7 @@ SYSTEM_PROMPT = (
 )
 
 
+# [Ollama 확인] 로컬 Ollama 서버에 설치된 모델 목록을 조회합니다.
 def fetch_installed_models(ollama_url: str, timeout: int = 10) -> Set[str]:
     """Query local Ollama /api/tags and return installed model names."""
     url = f"{ollama_url.rstrip('/')}/api/tags"
@@ -71,6 +78,7 @@ def fetch_installed_models(ollama_url: str, timeout: int = 10) -> Set[str]:
         sys.exit(1)
 
 
+# [모델 선택] 1순위(gemma4:12b-it-qat)가 없으면 폴백 모델(gemma4:e4b-it-qat)을 선택합니다.
 def select_initial_model(
     installed: Set[str], primary: str, fallback: str
 ) -> str:
@@ -93,6 +101,7 @@ def select_initial_model(
     sys.exit(1)
 
 
+# [스키마 검증] LLM 응답 JSON이 6속성 x 4클래스 규칙을 정확히 지키는지 검사합니다.
 def validate_labels(obj: Any) -> Optional[Dict[str, str]]:
     """Validate that parsed JSON contains all 6 aspects with valid 4-class labels."""
     if not isinstance(obj, dict):
@@ -108,6 +117,7 @@ def validate_labels(obj: Any) -> Optional[Dict[str, str]]:
     return cleaned
 
 
+# [LLM 호출] format=LABEL_SCHEMA와 think=false로 구조화된 JSON 라벨을 요청합니다.
 def call_ollama_label(
     ollama_url: str,
     model_name: str,
@@ -138,6 +148,7 @@ def call_ollama_label(
     return validated
 
 
+# [VRAM 해제] 라벨링 완료 후 keep_alive=0을 보내 후속 PyTorch 학습을 위해 GPU 메모리를 비웁니다.
 def unload_ollama_model(ollama_url: str, model_name: str) -> None:
     """Ask Ollama to unload model from VRAM (keep_alive=0) before Stage 2 training."""
     try:
@@ -196,6 +207,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# [진입점] DB에서 대기 리뷰를 조회해 1건씩 라벨링하고 짧은 트랜잭션으로 SQLite에 저장합니다.
 def main() -> None:
     """Run incremental Ollama labeling against SQLite with schema validation and fallback."""
     args = parse_args()

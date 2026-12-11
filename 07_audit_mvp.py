@@ -1,4 +1,9 @@
 """Read-only 9-dimension MVP audit, verification, and curriculum trade-off evaluator."""
+# ============================================================================
+# [7단계: 9대 관점 MVP 종합 감사] 07_audit_mvp.py
+# - 역할: 읽기 전용(mode=ro)으로 DB를 열어 일관성·모순·오류·충돌·성능·최신성·
+#         가치·효율·학습난이도(교안 3자 절충 포함)를 점검하고 리포트를 생성합니다.
+# ============================================================================
 
 import argparse
 import ast
@@ -75,6 +80,7 @@ NEGATIVE_MIXED_CUES = (
 )
 
 
+# [읽기 전용 보장] mode=ro URI로 열어 감사 중 운영 DB가 절대 수정되지 않도록 합니다.
 def get_readonly_connection(db_path: str) -> sqlite3.Connection:
     """Open SQLite database in strict read-only URI mode."""
     abs_path = os.path.abspath(db_path)
@@ -93,6 +99,7 @@ def _latest_completed_run_id(conn: sqlite3.Connection) -> Optional[int]:
     return int(row["rid"]) if row and row["rid"] is not None else None
 
 
+# [1. 일관성] 스키마 버전, FK 무결성, enum 및 restaurant_summary.json 집계 일치를 검증합니다.
 def audit_consistency(conn: sqlite3.Connection, analysis_dir: str) -> Dict[str, Any]:
     """Check schema version, FK integrity, enum validity, and summary aggregation parity."""
     ver_row = conn.execute("SELECT MAX(version) AS v FROM schema_meta").fetchone()
@@ -166,6 +173,7 @@ def audit_consistency(conn: sqlite3.Connection, analysis_dir: str) -> Dict[str, 
     }
 
 
+# [2. 모순] 교사-학생 불일치율과 부정 단서 포함 리뷰의 미포착 모순을 탐지합니다.
 def audit_contradictions(conn: sqlite3.Connection) -> Dict[str, Any]:
     """Check teacher-student disagreements and cue-level polarity contradictions."""
     run_id = _latest_completed_run_id(conn)
@@ -235,6 +243,7 @@ def audit_contradictions(conn: sqlite3.Connection) -> Dict[str, Any]:
     }
 
 
+# [3. 오류] 고아 리뷰, 빈 텍스트, 10자 미만 단문, 미마스킹 PII 및 체크포인트 유효성을 검사합니다.
 def audit_errors(conn: sqlite3.Connection, model_dir: str) -> Dict[str, Any]:
     """Scan for orphan reviews, empty/short texts, unmasked PII, and checkpoint validity."""
     orphan_reviews = int(
@@ -278,6 +287,7 @@ def audit_errors(conn: sqlite3.Connection, model_dir: str) -> Dict[str, Any]:
     }
 
 
+# [4. 충돌] DB 내 합성 데이터 유입 여부, 중복 ID, stale 해시 불일치, 분할 누수를 점검합니다.
 def audit_conflicts(conn: sqlite3.Connection, seed: int = 42) -> Dict[str, Any]:
     """Check synthetic isolation in DB, duplicate IDs, stale hash mismatches, and split overlap."""
     synthetic_in_db = int(
@@ -322,6 +332,7 @@ def audit_conflicts(conn: sqlite3.Connection, seed: int = 42) -> Dict[str, Any]:
     }
 
 
+# [5. 성능] 실데이터 홀드아웃 테스트셋의 속성·클래스별 F1, 혼동행렬, 신뢰도 캘리브레이션을 계산합니다.
 def audit_performance(
     conn: sqlite3.Connection,
     model_dir: str,
@@ -482,6 +493,7 @@ def _pkg_version(pkg: str) -> str:
         return "not-installed"
 
 
+# [6. 최신성] 데이터 stale 비율과 2026.12 기준 라이브러리·방법론 트렌드 적합성을 평가합니다.
 def audit_freshness(conn: sqlite3.Connection, model_dir: str) -> Dict[str, Any]:
     """Audit data freshness and Dec 2026 library/methodology currency."""
     total_reviews = int(conn.execute("SELECT COUNT(*) FROM reviews").fetchone()[0])
@@ -574,6 +586,7 @@ def audit_freshness(conn: sqlite3.Connection, model_dir: str) -> Dict[str, Any]:
     }
 
 
+# [7. 가치] 분석 매장 중 실행 가능한 부정/복합 인사이트가 포착된 비율을 산출합니다.
 def audit_value(conn: sqlite3.Connection) -> Dict[str, Any]:
     """Assess business utility across analyzed restaurants."""
     run_id = _latest_completed_run_id(conn)
@@ -656,6 +669,7 @@ def _estimate_llm_sec_per_review(conn: sqlite3.Connection) -> float:
     return 2.0
 
 
+# [8. 효율] 매장당 수집량, LLM 대비 KcELECTRA 추론 가속비, 우선순위 적중률을 계산합니다.
 def audit_efficiency(
     conn: sqlite3.Connection,
     db_path: str,
@@ -754,6 +768,7 @@ def _analyze_code_complexity(pipeline_dir: str = ".") -> Dict[str, Any]:
     }
 
 
+# [9. 학습 난이도] ML 클래스 불균형 + AST 코드 복잡도 + 교안 3자 절충 매트릭스를 생성합니다.
 def audit_learning_difficulty(
     conn: sqlite3.Connection,
     perf: Dict[str, Any],
@@ -829,6 +844,7 @@ def audit_learning_difficulty(
     }
 
 
+# [하드샘플 추출] 교사-학생 불일치 및 저신뢰도 경계 사례를 JSONL/CSV로 내보냅니다.
 def export_hard_samples(
     conn: sqlite3.Connection,
     test_details: Dict[str, Dict[str, Any]],
@@ -954,6 +970,7 @@ def export_hard_samples(
     return len(selected)
 
 
+# [리포트 출력] 9대 관점 종합 결과를 audit_report.json 및 audit_report.md로 저장합니다.
 def write_audit_reports(report: Dict[str, Any], output_dir: str) -> Tuple[str, str]:
     """Emit audit_report.json and audit_report.md."""
     os.makedirs(output_dir, exist_ok=True)

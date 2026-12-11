@@ -83,9 +83,12 @@ stateDiagram-v2
 
 ## 4. 단계별 완성 과정 (왜 이렇게 설계했을까?)
 
-1. **1단계: 동시성과 무결성 확보 (`get_connection`)**
+1. **1단계: 동시성과 무결성 확보 (`get_connection`, `init_db`)**
    - SQLite는 기본 설정에서 외래키 검사가 꺼져 있으므로 매 연결마다 `PRAGMA foreign_keys = ON`을 실행합니다.
-   - `WAL` 모드를 켜면 쓰기 작업 중에도 다른 프로세스가 읽기(`SELECT`)를 멈춤 없이 수행할 수 있습니다.
+   - `WAL` 모드를 켜면 여러 프로세스가 동시에 읽기(`SELECT`)를 수행할 수 있지만, **WAL 파일이 하나이므로 쓰기(Write)는 한 번에 1개 트랜잭션만 가능**합니다.
+   - **네트워크 파일시스템(NFS/SMB) 주의**: SQLite WAL은 로컬 공유 메모리(`-shm`)가 필요해 네트워크 드라이브에서는 동작하지 않으므로 `data/absa.db`는 반드시 로컬 디스크에 두어야 합니다.
+   - **`synchronous = NORMAL` 트레이드오프**: 커밋마다 디스크 동기화(`fsync`)를 생략해 속도가 빠르지만, 갑작스러운 정전 시 직전 커밋이 유실될 수 있습니다(실습·연구용으로 적합).
+   - Python `sqlite3`의 `with conn:` 컨텍스트는 트랜잭션만 처리하고 연결을 닫지 않으므로, `init_db()`는 `try...finally: conn.close()`로 연결을 명시적으로 닫습니다.
 2. **2단계: `INSERT OR REPLACE` 피하기 (`ON CONFLICT DO UPDATE`)**
    - `INSERT OR REPLACE`는 내부적으로 `DELETE` 후 `INSERT`를 하므로 자식 테이블(`review_labels`)이 연쇄 삭제될 위험이 큽니다.
    - `ON CONFLICT(pk) DO UPDATE SET ...`를 사용하면 행을 지우지 않고 제자리 갱신(`first_seen_at` 보존, `updated_at`만 갱신)합니다.

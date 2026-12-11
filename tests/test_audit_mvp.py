@@ -135,6 +135,22 @@ class TestAuditMvp(unittest.TestCase):
         finally:
             ro.close()
 
+    def test_shared_server_unload_defaults_false(self) -> None:
+        import importlib
+        import sys
+        import unittest.mock as mock
+
+        m01 = importlib.import_module("01_label_ollama")
+        m05 = importlib.import_module("05_prioritize_and_augment")
+        with mock.patch.object(sys, "argv", ["01_label_ollama.py"]):
+            self.assertFalse(m01.parse_args().unload_after)
+        with mock.patch.object(sys, "argv", ["01_label_ollama.py", "--unload-after"]):
+            self.assertTrue(m01.parse_args().unload_after)
+        with mock.patch.object(sys, "argv", ["05_prioritize_and_augment.py"]):
+            self.assertFalse(m05.parse_args().unload_after)
+        with mock.patch.object(sys, "argv", ["05_prioritize_and_augment.py", "--unload-after"]):
+            self.assertTrue(m05.parse_args().unload_after)
+
 
 if __name__ == "__main__":
     unittest.main()

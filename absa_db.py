@@ -193,25 +193,29 @@ def get_connection(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
 # [초기화] 테이블·인덱스·뷰(v_pending_reviews, v_latest_predictions)와 schema_meta 버전(2)을 생성합니다.
 def init_db(db_path: str = DEFAULT_DB_PATH) -> None:
     """Initialize SQLite schema, indexes, views, and schema_meta version row."""
-    with get_connection(db_path) as conn:
-        # 아직 테이블이 없으면 전체 스키마·인덱스·뷰를 한 번에 생성합니다.
-        conn.executescript(SCHEMA_DDL)
-        cols = {row["name"] for row in conn.execute("PRAGMA table_info(reviews)").fetchall()}
-        if "selection_source" not in cols:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            # 아직 테이블이 없으면 전체 스키마·인덱스·뷰를 한 번에 생성합니다.
+            conn.executescript(SCHEMA_DDL)
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(reviews)").fetchall()}
+            if "selection_source" not in cols:
+                conn.execute(
+                    "ALTER TABLE reviews ADD COLUMN selection_source TEXT NOT NULL DEFAULT 'random'"
+                )
+                conn.execute(
+                    "UPDATE reviews SET selection_source = 'prioritized' WHERE priority_score > 1.0"
+                )
             conn.execute(
-                "ALTER TABLE reviews ADD COLUMN selection_source TEXT NOT NULL DEFAULT 'random'"
+                """
+                INSERT INTO schema_meta (version, description, applied_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(version) DO NOTHING
+                """,
+                (SCHEMA_VERSION, "Added reviews.selection_source for leakage-free split tracking", utc_now_iso()),
             )
-            conn.execute(
-                "UPDATE reviews SET selection_source = 'prioritized' WHERE priority_score > 1.0"
-            )
-        conn.execute(
-            """
-            INSERT INTO schema_meta (version, description, applied_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(version) DO NOTHING
-            """,
-            (SCHEMA_VERSION, "Added reviews.selection_source for leakage-free split tracking", utc_now_iso()),
-        )
+    finally:
+        conn.close()
 
 
 # [안내] DB가 비어 있는데 기존 JSONL 파일이 남아 있으면 migrate_to_sqlite.py 실행 안내를 출력합니다.

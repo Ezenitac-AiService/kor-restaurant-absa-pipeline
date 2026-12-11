@@ -42,7 +42,7 @@ flowchart TD
 | `JSON_SCHEMA` | JSON Schema | Ollama가 토큰 생성 단계에서 6개 속성 키와 4개 enum 값 외에는 출력하지 못하게 제한 |
 | `think: false` | 추론 비활성화 | 불필요한 생각(CoT) 토큰 생성을 꺼서 건당 라벨링 속도를 ~2초로 단축 |
 | `select_initial_model()` | 폴백 전략 | 12B 모델이 없거나 HTTP 실패 시 더 가벼운 `gemma4:e4b-it-qat`으로 자동 전환 |
-| `unload_ollama_model()` | VRAM 해제 | Ollama가 `8.6GB` VRAM을 계속 잡고 있으면 다음 `02_train_electra.py`가 OOM으로 죽으므로 필수 |
+| `unload_ollama_model()` | 선택적 VRAM 해제 | 공용 서버에서는 기본 비활성(`--no-unload-after`), 단독 실행 시 `--unload-after`로 VRAM 회수 |
 
 ---
 
@@ -53,8 +53,9 @@ flowchart TD
 2. **2단계: DB 잠금 없는 건별 저장**
    - 먼저 `get_pending_reviews()`로 작업 목록만 메모리로 읽은 뒤 **DB 연결을 닫고** Ollama 호출을 진행합니다.
    - 응답이 올 때마다 잠깐 DB를 열어 `upsert_review_labels()`로 저장하므로 중간에 멈춰도 작업이 보존됩니다.
-3. **3단계: 완료 후 VRAM 언로드**
-   - `--no-unload-after`를 주지 않는 한 종료 직전 `keep_alive: 0`을 보내 GPU 메모리를 깨끗이 비웁니다.
+3. **3단계: 공용 서버 안전 기본값 (`--no-unload-after`)**
+   - 공용 팀 서버(최대 5인 공동 사용)에서 `keep_alive: 0`을 보내면 다른 팀원이 사용 중인 모델(`gemma4:12b-it-qat`, `bge-m3`)까지 내려가 재로딩 지연이 발생하므로 기본값은 언로드하지 않음(`default=False`)입니다.
+   - 단독 GPU 환경에서 직후 학습 전 VRAM을 비워야 할 때만 `--unload-after` 옵션을 명시적으로 추가하세요.
 
 ---
 
@@ -64,14 +65,14 @@ uv run 01_label_ollama.py --db data/absa.db --limit 60
 # [Labeling] DB reviews=60, Fresh=0, Stale=0, Selected pending=60
 # Labeling (gemma4:12b-it-qat): 100%|██████| 60/60 [01:58<00:00, 1.97s/it]
 # [Done] Labeled 60 reviews, failed 0. Saved to: data/absa.db
-# [Ollama] Unloaded 'gemma4:12b-it-qat' from VRAM.
+# [Ollama] 기본(--no-unload-after) 실행 시 공용 서버 모델을 유지합니다. (단독 실행 시 --unload-after 추가)
 ```
 
 ---
 
 ## 6. 자주 하는 실수 & FAQ
 - **Q. Ollama 연결 거부(`ConnectionRefusedError`)가 뜹니다.**
-  - 별도 터미널이나 서비스에서 `ollama serve`가 실행 중인지, `ollama list`에 `gemma4:12b-it-qat` 또는 `gemma4:e4b-it-qat`이 있는지 확인하세요.
+  - 별도 터미널이나 서비스에서 `ollama serve`가 실행 중인지, `ollama list`에 `gemma4:12b-it-qat`이 있는지 확인하세요. (팀 공용 서버에는 `gemma4:12b-it-qat`이 기본 설치되어 있으며, `e4b` 폴백은 로컬에 `gemma4:e4b-it-qat`이 설치된 경우에만 동작합니다.)
 
 ---
 이전: [0단계 수집기 (`00_collect_naver.md`)](00_collect_naver.md) | 다음: [2단계: KcELECTRA 파인튜닝 (`02_train_electra.md`)](02_train_electra.md)

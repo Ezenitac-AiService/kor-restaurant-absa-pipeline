@@ -14,6 +14,7 @@ import os
 import sqlite3
 import sys
 import time
+import warnings
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.metrics import confusion_matrix, precision_recall_fscore_support
+from sklearn.metrics import balanced_accuracy_score, confusion_matrix, precision_recall_fscore_support
 from transformers import AutoTokenizer
 
 from absa_common import (
@@ -438,6 +439,7 @@ def audit_performance(
 
     per_aspect: Dict[str, Any] = {}
     accs: List[float] = []
+    bal_accs: List[float] = []
     macro_f1s: List[float] = []
     all_confs: List[float] = []
     all_correct: List[int] = []
@@ -473,6 +475,9 @@ def audit_performance(
         all_correct.extend((y_pred == y_true).astype(int).tolist())
 
         acc = float(np.mean(y_pred == y_true))
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="y_pred contains classes not in y_true")
+            bal_acc = float(balanced_accuracy_score(y_true, y_pred))
         # zero_division=0으로 표본이 0건인 희소 클래스도 오류 없이 안전하게 계산합니다.
         p_arr, r_arr, f1_arr, sup_arr = precision_recall_fscore_support(
             y_true, y_pred, labels=[0, 1, 2, 3], zero_division=0
@@ -481,6 +486,7 @@ def audit_performance(
         # Macro F1 across classes present in y_true (and overall 4-class)
         macro_f1_4 = float(np.mean(f1_arr))
         accs.append(acc)
+        bal_accs.append(bal_acc)
         macro_f1s.append(macro_f1_4)
 
         per_class = {}
@@ -493,6 +499,7 @@ def audit_performance(
             }
         per_aspect[a] = {
             "accuracy": round(acc, 4),
+            "balanced_accuracy": round(bal_acc, 4),
             "macro_f1": round(macro_f1_4, 4),
             "per_class": per_class,
             "confusion_matrix": cm,
@@ -520,6 +527,7 @@ def audit_performance(
             "skipped": False,
             "test_size": len(test_recs),
             "mean_accuracy": round(float(np.mean(accs)), 4),
+            "mean_balanced_accuracy": round(float(np.mean(bal_accs)), 4),
             "mean_macro_f1": round(float(np.mean(macro_f1s)), 4),
             "electra_reviews_per_sec": electra_reviews_per_sec,
             "per_aspect": per_aspect,
@@ -856,10 +864,14 @@ def audit_learning_difficulty(
     if perf.get("skipped"):
         perf_summary = "Eval skipped (checkpoint or test split missing)"
     else:
-        acc_pct = perf.get("overall_mean_accuracy", 0.0) * 100.0
-        f1_val = perf.get("overall_mean_macro_f1", 0.0)
+        acc_pct = perf.get("mean_accuracy", 0.0) * 100.0
+        bal_pct = perf.get("mean_balanced_accuracy", 0.0) * 100.0
+        f1_val = perf.get("mean_macro_f1", 0.0)
         rps_val = perf.get("electra_reviews_per_sec", 0.0)
-        perf_summary = f"Real-only Holdout ({acc_pct:.2f}% Acc, {f1_val:.4f} Macro-F1, {rps_val:.1f} rev/s)"
+        perf_summary = (
+            f"Macro-F1 {f1_val:.4f}, Bal-Acc {bal_pct:.2f}%, "
+            f"Acc {acc_pct:.2f}%, {rps_val:.2f} rev/s (batch=64)"
+        )
 
     # 훈련생 교안 관점에서 성능 x 2026.12 최신성 x 학습 난이도의 3자 절충 평가를 동적으로 생성합니다.
     tradeoff_matrix = [
@@ -1056,7 +1068,10 @@ def write_audit_reports(report: Dict[str, Any], output_dir: str) -> Tuple[str, s
     perf_summary = (
         "skipped"
         if pf.get("skipped")
-        else f"test={pf['test_size']}, acc={pf['mean_accuracy']*100:.2f}%, macro_f1={pf['mean_macro_f1']:.4f}"
+        else (
+            f"test={pf['test_size']}, macro_f1={pf['mean_macro_f1']:.4f}, "
+            f"bal_acc={pf.get('mean_balanced_accuracy', 0.0)*100:.2f}%, acc={pf['mean_accuracy']*100:.2f}%"
+        )
     )
 
     lines = [
@@ -1086,8 +1101,8 @@ def write_audit_reports(report: Dict[str, Any], output_dir: str) -> Tuple[str, s
             [
                 "## 2. Per-Aspect & Per-Class Performance (Held-Out Real Test Split)",
                 "",
-                "| Aspect | Acc | Macro-F1 | Negative F1 (supp) | Mixed F1 (supp) |",
-                "|--------|-----|----------|--------------------|-----------------|",
+                "| Aspect | Macro-F1 | Bal-Acc | Acc | Negative F1 (supp) | Mixed F1 (supp) |",
+                "|--------|----------|---------|-----|--------------------|-----------------|",
             ]
         )
         for a in ASPECTS:
@@ -1095,8 +1110,8 @@ def write_audit_reports(report: Dict[str, Any], output_dir: str) -> Tuple[str, s
             neg = ap["per_class"]["negative"]
             mix = ap["per_class"]["mixed"]
             lines.append(
-                f"| {a} | {ap['accuracy']*100:.2f}% | {ap['macro_f1']:.4f} | "
-                f"{neg['f1']:.4f} ({neg['support']}) | {mix['f1']:.4f} ({mix['support']}) |"
+                f"| {a} | {ap['macro_f1']:.4f} | {ap.get('balanced_accuracy', 0.0)*100:.2f}% | "
+                f"{ap['accuracy']*100:.2f}% | {neg['f1']:.4f} ({neg['support']}) | {mix['f1']:.4f} ({mix['support']}) |"
             )
         lines.append("")
 

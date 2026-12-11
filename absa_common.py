@@ -7,17 +7,25 @@
 # ============================================================================
 
 import json
+import math
 import os
 import random
 import re
 import sys
+import warnings
+from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
-from sklearn.metrics import accuracy_score, classification_report, f1_score
+from sklearn.metrics import (
+    accuracy_score,
+    balanced_accuracy_score,
+    classification_report,
+    f1_score,
+)
 from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, Dataset
 from transformers import AutoModel
@@ -229,7 +237,58 @@ def load_labeled_jsonl(filepath: str, min_records: int = 10) -> List[Dict[str, A
     return records
 
 
-# [누수 방지 분할] 합성(is_synthetic) 및 우선선별 샘플은 오직 Train에만 넣고 Val/Test는 순수 무작위 실데이터만 사용합니다.
+def _build_rare_stratify_keys(records: List[Dict[str, Any]]) -> List[str]:
+    """Build per-record stratification keys using the rarest non-not_mentioned aspect-label."""
+    pair_counts: Counter = Counter()
+    for r in records:
+        lbls = r.get("labels", {})
+        for a in ASPECTS:
+            val = lbls.get(a, "not_mentioned")
+            if val != "not_mentioned":
+                pair_counts[(a, val)] += 1
+
+    raw_keys: List[str] = []
+    for r in records:
+        lbls = r.get("labels", {})
+        candidates = [
+            (pair_counts[(a, lbls.get(a, "not_mentioned"))], a, lbls.get(a, "not_mentioned"))
+            for a in ASPECTS
+            if lbls.get(a, "not_mentioned") != "not_mentioned"
+        ]
+        if not candidates:
+            raw_keys.append("all_not_mentioned")
+        else:
+            candidates.sort(key=lambda x: (x[0], ASPECTS.index(x[1])))
+            raw_keys.append(f"{candidates[0][1]}:{candidates[0][2]}")
+
+    key_counts = Counter(raw_keys)
+    return [k if key_counts[k] >= 4 else "_rare_fallback" for k in raw_keys]
+
+
+def _safe_stratified_split(
+    items: List[Any],
+    keys: List[str],
+    test_size: float,
+    seed: int,
+) -> Tuple[List[Any], List[Any]]:
+    """Run stratified train_test_split when strata satisfy scikit-learn bounds, else unstratified."""
+    counts = Counter(keys)
+    if len(counts) >= 2 and min(counts.values()) < 2:
+        largest_key = counts.most_common(1)[0][0]
+        keys = [k if counts[k] >= 2 else largest_key for k in keys]
+        counts = Counter(keys)
+    n_test = int(math.ceil(len(items) * test_size))
+    if (
+        len(counts) >= 2
+        and min(counts.values()) >= 2
+        and n_test >= len(counts)
+        and (len(items) - n_test) >= len(counts)
+    ):
+        return train_test_split(items, test_size=test_size, random_state=seed, stratify=keys)
+    return train_test_split(items, test_size=test_size, random_state=seed)
+
+
+# [대표성 편향 방지 & 층화 분할] 합성(is_synthetic) 및 우선선별 샘플은 오직 Train에만 넣고 Val/Test는 순수 무작위 실데이터를 희소 클래스 층화 분할합니다.
 def split_train_val_test_safe(
     records: List[Dict[str, Any]],
     seed: int = 42,
@@ -237,7 +296,8 @@ def split_train_val_test_safe(
     """Split records so validation and test contain ONLY unbiased random real reviews.
 
     Records with ``is_synthetic=True`` or ``selection_source='prioritized'`` are
-    assigned strictly to the training split.
+    assigned strictly to the training split to prevent test-set representativeness bias.
+    Uses rare-class-preserving stratification on ``unbiased_real`` with safe fallback.
     """
     # 1) 합성 데이터(is_synthetic)와 우선선별 데이터(prioritized)는 검증/테스트셋에서 제외합니다.
     unbiased_real = [
@@ -254,14 +314,15 @@ def split_train_val_test_safe(
     ]
 
     if len(unbiased_real) >= 10:
-        # 2) 순수 실데이터만 70% 학습(train) / 30% 임시(val+test)로 나눕니다.
-        train_base, temp_recs = train_test_split(
-            unbiased_real, test_size=0.3, random_state=seed
-        )
+        # 2) 순수 실데이터를 희소 클래스 보존형 층화 키로 70% 학습(train) / 30% 임시(val+test)로 나눕니다.
+        strat_keys = _build_rare_stratify_keys(unbiased_real)
+        paired = list(zip(unbiased_real, strat_keys))
+        train_pairs, temp_pairs = _safe_stratified_split(paired, strat_keys, 0.3, seed)
+        temp_recs_raw = [p[0] for p in temp_pairs]
+        temp_keys = [p[1] for p in temp_pairs]
         # 3) 임시 30%를 절반씩 나누어 최종 Val 15% / Test 15%를 만듭니다.
-        val_recs, test_recs = train_test_split(
-            temp_recs, test_size=0.5, random_state=seed
-        )
+        val_recs, test_recs = _safe_stratified_split(temp_recs_raw, temp_keys, 0.5, seed)
+        train_base = [p[0] for p in train_pairs]
     else:
         # Fallback if dataset has too few unbiased rows
         train_base, temp_recs = train_test_split(
@@ -375,12 +436,16 @@ def evaluate_model(
     metrics: Dict[str, Any] = {"loss": avg_loss, "aspects": {}}
     f1_list = []
     acc_list = []
+    bal_acc_list = []
 
     y_true_np = {a: np.array(y_true[a]) for a in ASPECTS}
     y_pred_np = {a: np.array(y_pred[a]) for a in ASPECTS}
 
     for a in ASPECTS:
         acc = float(accuracy_score(y_true_np[a], y_pred_np[a]))
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="y_pred contains classes not in y_true")
+            bal_acc = float(balanced_accuracy_score(y_true_np[a], y_pred_np[a]))
         macro_f1 = float(
             f1_score(y_true_np[a], y_pred_np[a], average="macro", zero_division=0)
         )
@@ -394,13 +459,16 @@ def evaluate_model(
         )
         metrics["aspects"][a] = {
             "accuracy": acc,
+            "balanced_accuracy": bal_acc,
             "macro_f1": macro_f1,
             "classification_report": report,
         }
         f1_list.append(macro_f1)
         acc_list.append(acc)
+        bal_acc_list.append(bal_acc)
 
     metrics["mean_accuracy"] = float(np.mean(acc_list))
+    metrics["mean_balanced_accuracy"] = float(np.mean(bal_acc_list))
     metrics["mean_macro_f1"] = float(np.mean(f1_list))
     return avg_loss, metrics, y_true_np, y_pred_np
 

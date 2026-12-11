@@ -200,7 +200,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--unload-after",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=False,
     )
     return parser.parse_args()
 

@@ -320,6 +320,64 @@ class TestAbsaDb(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_init_db_closes_connection(self) -> None:
+        import sqlite3
+        import unittest.mock as mock
+        import absa_db as db_mod
+
+        captured = []
+        orig_get_conn = db_mod.get_connection
+
+        def spy_get_conn(path: str = db_mod.DEFAULT_DB_PATH):
+            c = orig_get_conn(path)
+            captured.append(c)
+            return c
+
+        with mock.patch.object(db_mod, "get_connection", side_effect=spy_get_conn):
+            db_mod.init_db(os.path.join(self.tmp.name, "close_check.db"))
+
+        self.assertEqual(len(captured), 1)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            captured[0].execute("SELECT 1")
+
+    def test_stratified_split_preserves_rare_classes_and_handles_singleton_fallback(self) -> None:
+        # 40 random reviews: 32 all positive, 8 with rare negative taste
+        records = []
+        for i in range(32):
+            records.append(
+                {
+                    "review_id": f"pos_{i}",
+                    "selection_source": "random",
+                    "labels": _sample_labels("positive"),
+                }
+            )
+        for i in range(8):
+            lbls = _sample_labels("positive")
+            lbls["taste"] = "negative"
+            records.append(
+                {
+                    "review_id": f"neg_{i}",
+                    "selection_source": "random",
+                    "labels": lbls,
+                }
+            )
+        # Add 1 singleton mixed review (must trigger _rare_fallback safely without ValueError)
+        singleton_lbls = _sample_labels("positive")
+        singleton_lbls["price"] = "mixed"
+        records.append(
+            {
+                "review_id": "single_mix",
+                "selection_source": "random",
+                "labels": singleton_lbls,
+            }
+        )
+        tr, va, te = split_train_val_test_safe(records, seed=42)
+        self.assertEqual(len(tr) + len(va) + len(te), len(records))
+        va_neg = sum(1 for r in va if r["labels"]["taste"] == "negative")
+        te_neg = sum(1 for r in te if r["labels"]["taste"] == "negative")
+        self.assertGreaterEqual(va_neg, 1)
+        self.assertGreaterEqual(te_neg, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

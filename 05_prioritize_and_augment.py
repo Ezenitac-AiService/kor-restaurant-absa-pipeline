@@ -155,6 +155,7 @@ def run_augment(
     primary_model: str,
     fallback_model: str,
     seed: int = 42,
+    unload_after: bool = False,
 ) -> None:
     """Generate train-only synthetic Korean reviews (is_synthetic=True) for sparse negative/mixed slots."""
     init_db(db_path)
@@ -252,15 +253,16 @@ def run_augment(
                 continue
 
     print(f"[Augment] Generated {generated} train-only synthetic reviews -> {augment_out}")
-    try:
-        requests.post(
-            f"{ollama_url.rstrip('/')}/api/chat",
-            json={"model": model_name, "messages": [], "keep_alive": 0},
-            timeout=15,
-        )
-        print(f"[Ollama] Unloaded '{model_name}' from VRAM.")
-    except requests.RequestException:
-        pass
+    if unload_after:
+        try:
+            requests.post(
+                f"{ollama_url.rstrip('/')}/api/chat",
+                json={"model": model_name, "messages": [], "keep_alive": 0},
+                timeout=15,
+            )
+            print(f"[Ollama] Unloaded '{model_name}' from VRAM.")
+        except requests.RequestException:
+            pass
 
 
 def parse_args() -> argparse.Namespace:
@@ -281,6 +283,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ollama-model", type=str, default="gemma4:12b-it-qat")
     parser.add_argument("--fallback-model", type=str, default="gemma4:e4b-it-qat")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--unload-after",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="증강 후 Ollama 모델 언로드(keep_alive=0). 공용 서버에서는 기본값(--no-unload-after) 유지 권장.",
+    )
     return parser.parse_args()
 
 
@@ -305,6 +313,7 @@ def main() -> None:
             args.ollama_model,
             args.fallback_model,
             args.seed,
+            unload_after=args.unload_after,
         )
 
 

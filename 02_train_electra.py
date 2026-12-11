@@ -215,12 +215,16 @@ def main() -> None:
 
     print(
         f"\n[Test Eval] Loss={test_loss:.4f} | "
-        f"Mean Acc={test_metrics['mean_accuracy']*100:.2f}% | "
-        f"Mean Macro-F1={test_metrics['mean_macro_f1']:.4f}"
+        f"Mean Macro-F1={test_metrics['mean_macro_f1']:.4f} | "
+        f"Mean Bal-Acc={test_metrics['mean_balanced_accuracy']*100:.2f}% | "
+        f"Mean Acc={test_metrics['mean_accuracy']*100:.2f}%"
     )
     for a in ASPECTS:
         am = test_metrics["aspects"][a]
-        print(f"  - {a:12s}: acc={am['accuracy']*100:.2f}%, macro_f1={am['macro_f1']:.4f}")
+        print(
+            f"  - {a:12s}: macro_f1={am['macro_f1']:.4f}, "
+            f"bal_acc={am['balanced_accuracy']*100:.2f}%, acc={am['accuracy']*100:.2f}%"
+        )
 
     print(f"\n[Error Analysis] Sample misclassified test reviews (up to {args.num_errors}):")
     shown = 0

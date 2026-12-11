@@ -51,13 +51,14 @@ flowchart LR
 
 ## 4. 단계별 완성 과정
 
-1. **1단계: 누수 없는 데이터 분할**
-   - `Val`과 `Test`는 오직 실데이터만 사용해야 모델의 진짜 일반화 성능을 믿을 수 있습니다.
+1. **1단계: 대표성 편향 방지 & 희소 클래스 층화 분할**
+   - `selection_source="prioritized"`와 `is_synthetic=True`를 `Val`/`Test`에서 제외하는 이유는 **테스트셋 대표성 편향(불만 키워드 과대표) 방지**이며, `split_ids.json` 고정은 **감사 재분할 데이터 누수 방지**입니다.
+   - 순수 무작위 실데이터는 희소(`negative`/`mixed`) 클래스 보존형 층화 분할(`stratify`, 소규모 샘플 안전 폴백 포함)을 거쳐 `Val`/`Test`에 균형 있게 배치됩니다.
 2. **2단계: 6-Head 손실 합산 학습**
    - 매 배치마다 6개 속성의 `CrossEntropyLoss`를 각각 구해 평균(`loss = sum(...) / 6`)내어 역전파합니다.
    - RTX 3060(Ampere, Compute Capability 8.6)에서는 `torch.bfloat16` AMP로 속도와 메모리를 절약합니다.
-3. **3단계: 최적 체크포인트 저장 및 오답 분석**
-   - `outputs/model/best_electra_absa.pt`와 `model_config.json`, `split_ids.json`, `eval_report.json`을 저장하고, 마지막에 테스트셋 오답 예시 5건을 출력합니다.
+3. **3단계: 최적 체크포인트 저장 및 Balanced Accuracy·Macro-F1 평가**
+   - `outputs/model/best_electra_absa.pt`와 `model_config.json`, `split_ids.json`, `eval_report.json`을 저장하고, **Macro-F1**과 **Balanced Accuracy**(클래스별 재현율 평균)를 함께 출력합니다.
 
 ---
 
@@ -74,7 +75,7 @@ uv run 02_train_electra.py --db data/absa.db --augment-input outputs/augmented_r
 
 ## 6. 자주 하는 실수 & FAQ
 - **Q. `CUDA out of memory`가 발생합니다.**
-  - 직전 `ollama` 모델이 VRAM을 점유하고 있을 수 있습니다. `nvidia-smi`로 확인하거나 `ollama stop gemma4:12b-it-qat` 실행 후 다시 시도하세요.
+  - 공용 팀 서버에서 다른 팀원이 `gemma4:12b-it-qat`을 사용 중일 수 있으므로 `ollama stop`으로 남의 모델을 내리지 말고 `--batch-size 8` 또는 `--batch-size 16`으로 낮추거나 학습 시간대를 조율하세요. (`nvidia-smi`로 여유 VRAM 확인 가능)
 
 ---
 이전: [1단계 (`01_label_ollama.md`)](01_label_ollama.md) | 다음: [3단계: 버전·증분 추론 및 리포트 (`03_analyze_reviews.md`)](03_analyze_reviews.md)

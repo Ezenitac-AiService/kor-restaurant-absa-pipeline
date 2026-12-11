@@ -47,7 +47,7 @@ flowchart LR
 
 1. **1단계: 60:40 혼합 배치 마킹 (`run_prioritize`)** — 먼저 40% 무작위 샘플을 뽑아 `1.0`점을 주고, 나머지 중 불만 점수가 높은 상위 60%에 `10.0 + score`를 줍니다.
 2. **2단계: 희소 슬롯 합성 생성 (`run_augment`)** — 목표치(`--target-per-slot`)에 모자란 `negative`/`mixed` 슬롯만 라운드 로빈으로 생성합니다.
-3. **3단계: 완료 후 VRAM 언로드** — 증강이 끝나면 `keep_alive: 0`으로 Ollama 모델을 내려 후속 학습 OOM을 예방합니다.
+3. **3단계: 공용 서버 기본 모델 유지 (`--no-unload-after`)** — 공용 서버에서 다른 팀원의 Ollama 요청을 방해하지 않도록 기본값은 모델을 언로드하지 않으며, 단독 실행 시에만 `--unload-after`로 `keep_alive: 0`을 보냅니다. (팀 서버에는 `gemma4:12b-it-qat`만 설치되어 있으므로 `e4b` 폴백은 로컬 설치 시에만 작동합니다.)
 
 ---
 
@@ -63,8 +63,8 @@ uv run 05_prioritize_and_augment.py --mode augment --db data/absa.db --target-pe
 ---
 
 ## 6. 자주 하는 실수 & FAQ
-- **Q. 합성 증강 데이터를 `migrate_to_sqlite.py`로 DB에 넣어도 되나요?**
-  - 안 됩니다! 합성 데이터는 오직 `02_train_electra.py --augment-input`으로 학습(Train) 단계에만 들어가야 합니다.
+- **Q. 왜 `prioritized` 배치는 검증/테스트셋에서 제외하나요?**
+  - 불만 단서(`NEGATIVE_MIXED_CUES`)로 60%를 의도적으로 뽑아낸 데이터이므로, 평가셋에 들어가면 실제 서비스 분포와 달라지는 **테스트셋 대표성 편향(Representativeness Bias)**을 일으키기 때문입니다. (반면 학습 완료 후 평가셋을 매번 다시 나누어 학습 데이터가 섞이는 것은 **데이터 누수(Data Leakage)**입니다.)
 
 ---
 이전: [4단계 (`04_budget_analysis.md`)](04_budget_analysis.md) | 다음: [6단계: 목표 달성 자동 루프 (`06_collect_until_target.md`)](06_collect_until_target.md)

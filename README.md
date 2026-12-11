@@ -12,7 +12,7 @@
 > [!IMPORTANT]
 > **교육·연구 목적 및 법적 준수 안내 (Educational & Research Use Only)**
 > - 본 저장소는 머신러닝·NLP 파이프라인 학습 및 교안 목적으로만 제공됩니다.
-> - 수집 모듈(`00_collect_naver.py`)을 사용할 경우 대상 서비스(네이버 등)의 이용약관과 대한민국 저작권법(데이터베이스 제작자 권리)·부정경쟁방지법·정보통신망법을 반드시 준수해야 하며, 상업적 대량 수집이나 CAPTCHA/접근 제한 우회는 엄격히 금지됩니다.
+> - 수집 모듈(`00_collect_naver.py`)은 **강사 시연·참고용 부록**입니다. 네이버 등 대상 플랫폼의 이용약관은 CAPTCHA/접근 제한 우회 여부와 무관하게 **사전 허락 없는 매크로·로봇·스크래퍼 등 자동화 수단을 통한 수집 시도 자체를 금지**하며, 국내 민사 판례에서도 무단 크롤링 DB에 대한 손해배상 및 데이터 삭제 명령이 인정된 바 있습니다. 허락 없는 실서비스 수집은 엄격히 금지합니다.
 > - 본 공개 저장소에는 실제 크롤링된 매장/리뷰 원문 데이터(`data/absa.db`, `data/collected/`)가 전혀 포함되어 있지 않으며, 훈련생 실습에는 자체 제작한 가상 샘플(`data/sample_reviews.csv`)을 사용하도록 설계되었습니다.
 
 ---
@@ -59,39 +59,40 @@ flowchart TD
 
 | 평가 항목 | 검증 결과 |
 |-----------|-----------|
-| **핵심 분류 성능 (`02_train_electra.py`)** | 실데이터 홀드아웃(`248건`) **4클래스 Macro-F1 `0.6066`** (참고: 평균 정확도 `95.03%`) |
+| **핵심 분류 성능 (`02_train_electra.py`)** | 실데이터 홀드아웃(`248건`, 희소 클래스 층화) **4클래스 Macro-F1 `0.6974`**, **Balanced Accuracy `79.08%`** (참고: 평균 정확도 `94.83%`) |
 | **데이터 정합성 (`Consistency`/`Conflict`)** | `schema_v=2`, 외래키 오류 `0건`, 요약 집계 불일치 `0건`, 합성 데이터 DB 유입 `0건`, 분할 누수 `0건` |
-| **추론 가속비 (`Efficiency`)** | Stage 1 LLM (`2.0s/건`, 1건씩 순차) 대비 Stage 3 KcELECTRA (`216.35건/s`, `batch_size=64`) **약 432.7배 가속** |
+| **추론 가속비 (`Efficiency`)** | Stage 1 LLM (`2.0s/건`, 1건씩 순차) 대비 Stage 3 KcELECTRA (`370.22건/s`, `batch_size=64`) **약 740.4배 가속** |
 | **실행 가치 (`Value`)** | 분석 매장 `25/31곳 (80.7%)`에서 부정/복합 개선 신호 포착 |
 
 > [!NOTE]
 > **성능 수치 해석 시 반드시 알아야 할 3가지 단서 (Caveats)**
 > 1. **실버 라벨(Silver Label) 기준**: 테스트 정답은 사람이 직접 단 골드 라벨이 아니라 `Gemma 4 12B QAT`가 생성한 자동 라벨입니다. 따라서 위 지표는 "실제 정답률"보다 **"교사 LLM과 학생 ELECTRA의 일치도"**에 가깝습니다.
-> 2. **다수 클래스(`not_mentioned`) 착시 & 희소 표본**: 전체 정확도 `95.03%`는 대부분 `not_mentioned`를 맞힌 결과입니다. 실제 서비스에 중요한 `negative`/`mixed` 클래스는 테스트셋(`248건`) 내 표본 수가 속성당 **0~6건**에 불과해 `Macro-F1 (0.6066)`을 중심으로 해석해야 합니다.
-> 3. **비교 조건이 다른 가속비**: `432.7배` 가속은 LLM이 1건씩 순차(Sequential) 추론한 속도와 ELECTRA가 64건씩 묶어(Batch=64) 추론한 속도를 비교한 수치입니다.
+> 2. **다수 클래스(`not_mentioned`) 착시 & 희소 표본**: 전체 정확도 `94.83%`는 대부분 `not_mentioned`를 맞힌 결과입니다. 실제 서비스에 중요한 `negative`/`mixed` 클래스는 테스트셋(`248건`) 내 표본 수가 속성당 **`negative 2~4건`, `mixed 0~5건`**으로 적으므로 **`Macro-F1 (0.6974)`**과 **`Balanced Accuracy (79.08%)`**를 중심으로 해석해야 합니다. (참고: `02_train_electra.py`가 학습 중 제외하는 우선선별 배치의 목적은 데이터 누수가 아니라 **테스트셋 대표성 편향 방지**입니다.)
+> 3. **비교 조건이 다른 가속비**: `740.4배` 가속은 LLM이 1건씩 순차(Sequential) 추론한 속도와 ELECTRA가 64건씩 묶어(Batch=64) 추론한 속도를 비교한 수치입니다.
 
 ---
 
 ## 4. 빠른 시작 (Quickstart: 크롤링 없이 안전 실습)
 
-### 강의실 하드웨어 환경 가이드 (GTX 960 / Windows vs 팀 RTX 3060 서버)
+### 실행 환경 가이드 (Ubuntu + RTX 3060 12GB 팀 공용 서버 기준)
 
-| 환경 구분 | 권장 실행 단계 | 비고 및 PyTorch/CUDA 주의사항 |
+| 항목 | 권장 운영 방식 | 주의사항 |
 |---|---|---|
-| **강의장 실습 PC** (예: GTX 960 2GB · Maxwell CC 5.2 / Windows) | `migrate_to_sqlite.py` → `02_train_electra.py` → `03_analyze_reviews.py` (CPU 또는 CUDA 12.x) | `uv.lock`의 PyTorch `2.15 + cu132`는 CUDA 13.0+에서 **Maxwell(GTX 960) GPU 커널 지원이 종료**되었으므로, GTX 960에서는 **CPU 실행** 또는 **`torch<=2.7` + CUDA 12.4(`cu124`) 인덱스**를 사용해야 합니다. (`supports_native_bf16()` 가드가 구형 GPU의 `bf16` 에뮬레이션 오작동을 자동 차단합니다.) |
-| **팀 공용 GPU 서버** (RTX 3060 12GB · Ampere CC 8.6) | `01_label_ollama.py` (Gemma 4 12B QAT), `05_prioritize_and_augment.py` | Gemma 4 12B QAT(`~8.6GB` VRAM) 및 e4b 폴백은 2GB VRAM PC에서 실행할 수 없으므로 **팀 서버에서 1단계 실버 라벨링만 수행**한 뒤 `data/absa.db`를 공유해 2~3단계를 실습하세요. |
+| **기본 실행 환경** | **Ubuntu + NVIDIA RTX 3060 12GB** (드라이버 `>= 580`, 최대 5인 공용 팀 서버) | `uv sync` 실행 시 Linux CUDA 13.2 PyTorch 2.15가 설치되며, Ampere(CC 8.6) 기반 `bf16` AMP를 네이티브로 사용합니다. |
+| **공용 Ollama 모델 유지** | `01_label_ollama.py` · `05_prioritize_and_augment.py` 기본값 `--no-unload-after` | 공용 서버에는 `gemma4:12b-it-qat`(및 `bge-m3` 등)이 상주하므로 기본값은 모델을 언로드하지 않습니다. (`e4b` 폴백은 로컬에 `gemma4:e4b-it-qat`이 설치된 경우에만 동작) |
+| **공용 VRAM OOM 회피** | `02_train_electra.py --batch-size 8` 또는 `16` 사용, 또는 팀원 간 학습 시간대 조율 | 다른 팀원이 `gemma4:12b-it-qat`을 사용 중일 때 `ollama stop`을 실행하지 마세요. 배치 크기를 `8`~`16`으로 줄이거나 `nvidia-smi`로 여유 VRAM을 확인한 뒤 실행하세요. |
+| **SQLite DB 위치** | `data/absa.db`는 반드시 **서버 로컬 디스크**(각자 홈 로컬 경로)에 생성 | SQLite WAL 모드는 NFS/SMB 같은 **네트워크 파일시스템에서 동작하지 않습니다.** 또한 동시 읽기는 가능하지만 쓰기는 한 번에 1건만 허용됩니다. |
 
 ### 사전 환경 준비
 ```bash
-# 1) Python 의존성 설치 (uv 권장)
+# 1) Python 의존성 설치 (Ubuntu 서버, uv 권장)
 uv sync
 
-# 2) (선택) 00_collect_naver.py 강사용 부록 실습 시에만 브라우저 바이너리 설치
+# 2) (선택) 00_collect_naver.py 강사용 부록 시연 시에만 브라우저 바이너리 설치
 uv run playwright install chromium
 
-# 3) Ollama 로컬 LLM 모델 준비 (팀 RTX 3060 서버에서 1단계 라벨링/증강 실행 시)
-ollama pull gemma4:12b-it-qat
-ollama pull gemma4:e4b-it-qat
+# 3) Ollama 모델 확인 (팀 공용 서버에는 gemma4:12b-it-qat 기본 제공)
+ollama list
 ```
 
 ### 가상 샘플(`data/sample_reviews.csv`)로 전체 파이프라인 완주하기
@@ -160,11 +161,12 @@ uv run python -m unittest discover -s tests -v
 
 | 용어 | 쉬운 설명 |
 |---|---|
-| **WAL (Write-Ahead Logging)** | SQLite에서 데이터를 수정하는 동안에도 다른 프로그램이 동시에 안전하게 읽기(`SELECT`)를 할 수 있도록 변경 내역을 별도 로그 파일에 먼저 기록하는 방식입니다. |
+| **WAL (Write-Ahead Logging)** | SQLite에서 데이터를 수정하는 동안에도 다른 프로그램이 동시에 안전하게 읽기(`SELECT`)를 할 수 있도록 변경 내역을 별도 로그 파일에 먼저 기록하는 방식입니다. 단, **쓰기는 한 번에 1개만 가능**하며 **네트워크 파일시스템(NFS/SMB)에서는 동작하지 않습니다.** (`synchronous=NORMAL`은 빠른 대신 정전 시 직전 커밋 1건 유실 가능) |
 | **UPSERT (`ON CONFLICT DO UPDATE`)** | DB에 같은 ID가 없으면 새로 넣고(`INSERT`), 이미 있으면 기존 행을 지우지 않고 필요한 컬럼만 덮어쓰는(`UPDATE`) 기법입니다. |
 | **외래키 연쇄 삭제 (`ON DELETE CASCADE`)** | 부모 테이블(예: `reviews`)의 행이 지워질 때 연결된 자식 테이블(예: `review_labels`)의 라벨까지 자동으로 함께 지워지는 기능입니다. 이를 막기 위해 본 저장소는 `UPSERT`를 사용합니다. |
 | **AMP (`bfloat16`)** | 32비트 실수(`float32`) 대신 16비트 실수(`bfloat16`)를 섞어 계산해 GPU 메모리 사용량을 줄이고 학습 속도를 높이는 기법입니다. RTX 3060(Ampere) 이상 GPU에서 네이티브로 동작합니다. |
-| **Macro-F1** | 클래스별 데이터 개수 차이를 무시하고 4개 클래스(`언급없음/긍정/부정/복합`)의 F1 점수를 똑같은 비중으로 평균 낸 지표입니다. 소수 클래스(`부정/복합`) 성능을 평가할 때 정확도보다 훨씬 정직합니다. |
+| **Macro-F1 & Balanced Accuracy** | `Macro-F1`은 4개 클래스(`언급없음/긍정/부정/복합`)의 F1 점수를 동일 비중으로 평균 낸 지표이고, `Balanced Accuracy`는 각 클래스별 재현율(정답률)을 동일 비중으로 평균 낸 지표입니다. 다수 클래스(`언급없음`) 착시를 피하기 위해 일반 정확도보다 우선 사용합니다. |
+| **대표성 편향 vs 데이터 누수** | **대표성 편향**은 불만 키워드로 우선선별한 데이터가 평가셋에 섞여 실제 분포를 왜곡하는 문제이고, **데이터 누수**는 학습에 쓰인 리뷰가 감사/평가 시점 재분할로 테스트셋에 재유입되는 문제입니다. |
 | **지식 증류 (Knowledge Distillation)** | 크고 느리지만 똑똑한 교사 모델(`Gemma 4 12B`)이 만든 정답 데이터를 학습해, 작고 빠른 학생 모델(`KcELECTRA`)에게 능력을 물려주는 방법입니다. |
 | **실버 라벨 (Silver Label)** | 사람이 한 땀 한 땀 검수한 정답(골드 라벨)이 아니라, LLM이나 규칙 기반으로 자동 생성한 학습용 라벨을 뜻합니다. |
 

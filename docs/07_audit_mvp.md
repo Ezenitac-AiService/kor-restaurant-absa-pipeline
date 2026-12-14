@@ -41,12 +41,12 @@ flowchart TD
 | 번호 | 관점 | 점검 내용 |
 |------|------|-----------|
 | 1 | **일관성 (`Consistency`)** | `schema_meta(version=2)`, FK 무결성, enum 유효성, `restaurant_summary.json` 수치 일치 |
-| 2 | **모순 (`Contradiction`)** | 교사(Gemma 4)-학생(KcELECTRA) 불일치율, 부정 단서(`NEGATIVE_MIXED_CUES`) 미포착 건수 |
+| 2 | **모순 (`Contradiction`)** | 교사(Gemma 4)-학생(KcELECTRA) 전체 및 **홀드아웃(`holdout`)** 불일치율, 부정 단서(`NEGATIVE_MIXED_CUES`) 미포착 건수 |
 | 3 | **오류 (`Error`)** | 고아 리뷰, 빈 텍스트, 10자 미만 단문, 미마스킹 PII(`PHONE_RE`/`EMAIL_RE`), 체크포인트 유효성 |
 | 4 | **충돌 (`Conflict`)** | DB 내 합성 데이터(`syn_`) 유입 여부, 중복 ID, `stale` 해시 불일치, `split_ids.json` 기준 분할 겹침·누락 |
-| 5 | **성능 (`Performance`)** | `split_ids.json` 고정 홀드아웃 Test셋 4클래스 `Macro-F1` · `Balanced Accuracy` · `Acc`, 혼동행렬, 캘리브레이션 |
+| 5 | **성능 (`Performance`)** | `split_ids.json` 고정 홀드아웃 Test셋 4클래스 `Macro-F1` · `Balanced Accuracy` · `Acc`, 혼동행렬, `support<10`(`n<10`) 표기 |
 | 6 | **최신성 (`Freshness`)** | 데이터 `is_stale` 비율 + 2026.12 라이브러리·방법론 트렌드(Soft-label, Dual Filtering 등) 대조 |
-| 7 | **가치 (`Value`)** | 실행 가능한 부정/복합 인사이트가 포착된 매장 비율 |
+| 7 | **가치 (`Value`)** | `conf >= 0.70` 고신뢰 부정/복합 리뷰 비율(`>=3%` 또는 `>=3건`) 기준 실행 가능한 위험 매장 비율 (원시 1건 이상 참고치 병기) |
 | 8 | **효율 (`Efficiency`)** | 매장당 리뷰 수, DB 용량, LLM 순차(1건) 대비 KcELECTRA 배치(64건) 추론 가속비, 우선순위 적중률 |
 | 9 | **학습 난이도 (`Learning Difficulty`)** | ML 클래스 불균형 + 파이썬 AST 코드 복잡도 + **성능×최신성×교안 난이도 3자 절충표** |
 
@@ -68,4 +68,4 @@ uv run 07_audit_mvp.py --db data/absa.db --skip-model-eval
   - `file:<path>?mode=ro` URI 모드로 열기 때문에 SQLite 엔진 차원에서 쓰기(`INSERT`/`UPDATE`/`DELETE`)가 물리적으로 차단됩니다.
 
 ---
-이전: [6단계 (`06_collect_until_target.md`)](06_collect_until_target.md) | [← README로 돌아가기](../README.md)
+이전: [6단계 (`06_collect_until_target.md`)](06_collect_until_target.md) | [추론 모드 비교 (`08_compare_think_mode.md`)](08_compare_think_mode.md) | [← README로 돌아가기](../README.md)

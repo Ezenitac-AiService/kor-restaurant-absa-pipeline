@@ -151,6 +151,89 @@ class TestAuditMvp(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["05_prioritize_and_augment.py", "--unload-after"]):
             self.assertTrue(m05.parse_args().unload_after)
 
+    def test_think_mode_args_and_payload(self) -> None:
+        import importlib
+        import sys
+        import unittest.mock as mock
+
+        m01 = importlib.import_module("01_label_ollama")
+        with mock.patch.object(sys, "argv", ["01_label_ollama.py"]):
+            args_off = m01.parse_args()
+            self.assertFalse(args_off.think)
+        with mock.patch.object(sys, "argv", ["01_label_ollama.py", "--think"]):
+            args_on = m01.parse_args()
+            self.assertTrue(args_on.think)
+
+        fake_resp = mock.MagicMock()
+        fake_resp.json.return_value = {
+            "message": {
+                "thinking": "step-by-step reasoning",
+                "content": json.dumps({a: "not_mentioned" for a in ASPECTS}),
+            }
+        }
+        with mock.patch.object(m01.requests, "post", return_value=fake_resp) as post_mock:
+            lbls, t_len = m01.call_ollama_label(
+                "http://localhost:11434", "gemma4:12b-it-qat", "리뷰 테스트", 8192, think=True, return_meta=True
+            )
+            self.assertEqual(t_len, len("step-by-step reasoning"))
+            self.assertEqual(lbls["taste"], "not_mentioned")
+            sent_payload = post_mock.call_args.kwargs["json"]
+            self.assertTrue(sent_payload["think"])
+
+    def test_compare_think_mode_nan_kappa_and_disagreements(self) -> None:
+        import importlib
+
+        m08 = importlib.import_module("08_compare_think_mode")
+        base = {
+            "r1": {
+                "review_id": "r1",
+                "restaurant_name": "식당1",
+                "text": "맛있어요",
+                "labels": {a: "not_mentioned" for a in ASPECTS},
+            },
+            "r2": {
+                "review_id": "r2",
+                "restaurant_name": "식당1",
+                "text": "비싸요",
+                "labels": {a: ("negative" if a == "price" else "not_mentioned") for a in ASPECTS},
+            },
+        }
+        think_recs = [
+            {"review_id": "r1", "labels": {a: "not_mentioned" for a in ASPECTS}, "thinking_len": 100, "elapsed_sec": 5.0},
+            {
+                "review_id": "r2",
+                "labels": {a: ("mixed" if a == "price" else "not_mentioned") for a in ASPECTS},
+                "thinking_len": 120,
+                "elapsed_sec": 7.0,
+            },
+        ]
+        summary, diffs = m08.compute_think_agreement(base, think_recs)
+        self.assertEqual(summary["compared_reviews"], 2)
+        self.assertIsNone(summary["aspects"]["taste"]["cohen_kappa"])
+        self.assertEqual(len(diffs), 1)
+        self.assertEqual(diffs[0]["review_id"], "r2")
+        self.assertEqual(diffs[0]["price_base"], "negative")
+        self.assertEqual(diffs[0]["price_think"], "mixed")
+        self.assertEqual(diffs[0]["price_gold"], "")
+
+    def test_audit_holdout_disagreement_value_and_metadata(self) -> None:
+        model_dir = os.path.join(self.tmp.name, "model_holdout")
+        os.makedirs(model_dir, exist_ok=True)
+        with open(os.path.join(model_dir, "split_ids.json"), "w", encoding="utf-8") as f:
+            json.dump({"seed": 42, "train": ["r1"], "val": [], "test": ["r2"]}, f)
+
+        ro = audit_mvp.get_readonly_connection(self.db_path)
+        try:
+            contr = audit_mvp.audit_contradictions(ro, model_dir=model_dir)
+            self.assertEqual(contr["holdout_compared_reviews"], 1)
+            self.assertEqual(contr["holdout_teacher_student_disagreements"], 1)
+            self.assertEqual(contr["holdout_disagreement_rate"], 1.0)
+            val = audit_mvp.audit_value(ro)
+            self.assertIn("confident_neg_mix_restaurants", val)
+            self.assertIn("confident_actionable_ratio", val)
+        finally:
+            ro.close()
+
 
 if __name__ == "__main__":
     unittest.main()

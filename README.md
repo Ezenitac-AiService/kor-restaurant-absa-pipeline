@@ -59,16 +59,17 @@ flowchart TD
 
 | 평가 항목 | 검증 결과 |
 |-----------|-----------|
-| **핵심 분류 성능 (`02_train_electra.py`)** | 실데이터 홀드아웃(`287건`, `random` 전용·층화 분할) **4클래스 Macro-F1 `0.5425`**, **Balanced Accuracy `65.51%`** (참고: 평균 정확도 `95.06%`) |
+| **핵심 분류 성능 (`02_train_electra.py`)** | 실데이터 홀드아웃(`287건`, `random` 전용·층화 분할) **4클래스 Macro-F1 `0.6346`**, **Balanced Accuracy `79.23%`** (참고: 평균 정확도 `96.69%`) |
 | **데이터 정합성 (`Consistency`/`Conflict`)** | `schema_v=2`, 단문(`10자 미만`) `0건`, 외래키 오류 `0건`, 요약 집계 불일치 `0건`, 합성 데이터 DB 유입 `0건`, 분할 누수 `0건` |
-| **추론 가속비 (`Efficiency`)** | Stage 1 LLM (`2.0s/건`, 1건씩 순차) 대비 Stage 3 KcELECTRA (`424.81건/s`, `batch_size=64`) **약 849.6배 가속** |
-| **실행 가치 (`Value`)** | 분석 매장 `27/31곳 (87.1%)`에서 부정/복합 개선 신호 포착 |
+| **교사 추론 모드 검증 (`08_compare_think_mode.py`)** | 홀드아웃 `287건` `think=True` 비교(`empty_thinking_count=0`, 평균 `15.85초/건`, 전체 완전 일치율 `88.15%`, 속성별 `kappa=0.8389~0.9684`) + 고가치 `500건` 선별 재라벨링 |
+| **추론 가속비 (`Efficiency`)** | Stage 1 LLM (`2.0s/건`, `think=false` 순차) 대비 Stage 3 KcELECTRA (`413.5건/s`, `batch_size=64`) **약 827.0배 가속** |
+| **실행 가치 (`Value`)** | 고신뢰(`conf>=0.70`) 부정/복합 리뷰 비율 기준 위험 매장 **`15/31곳 (48.4%)`** 포착 (원시 `>=1건` 기준 `28/31곳`) |
 
 > [!NOTE]
 > **성능 수치 해석 시 반드시 알아야 할 3가지 단서 (Caveats)**
-> 1. **실버 라벨(Silver Label) & 혼합 이력 단서**: 테스트 정답은 사람이 직접 단 골드 라벨이 아니라 `Gemma 4 12B QAT`가 생성한 자동 라벨이므로 "교사 LLM과 학생 ELECTRA의 일치도"에 가깝습니다. 또한 `2,541건` 라벨 중 초기 `1,487건`은 레거시 이관분(`random`), 신규 `1,054건`은 `60:40` 추적(`tracked_priority_score`: `prioritized=632`, `random=422`)이 적용되어 `prioritized` `632건`은 검증·테스트셋에서 엄격히 제외되었습니다.
-> 2. **다수 클래스(`not_mentioned`) 착시 & 희소 표본**: 전체 정확도 `95.06%`는 대부분 `not_mentioned`를 맞힌 결과입니다. 실제 서비스에 중요한 `negative`/`mixed` 클래스는 테스트셋(`287건`) 내 표본 수가 속성당 **`negative 1~2건`, `mixed 0~3건`**으로 매우 적으므로, 미등장 클래스(F1=0)까지 포함한 **4클래스 전체 `Macro-F1` (`0.5425`)**과 **`Balanced Accuracy` (`65.51%`)**를 중심으로 해석해야 합니다. (참고: `02_train_electra.py`는 우선선별 배치를 학습 중 제외하는 것이 아니라 **학습셋(`Train`)에는 포함하고 검증·테스트셋(`Val`/`Test`)에서만 제외**합니다. 또한 `06` 반복 배치 루프에서는 선행 배치가 불만 리뷰를 먼저 가져간 뒤 남은 풀에서 후속 `random` 40%를 뽑기 때문에 반복할수록 평가셋의 부정·복합 비율이 줄어드는 알려진 한계가 있습니다.)
-> 3. **비교 조건이 다른 가속비**: `849.6배` 가속은 LLM이 1건씩 순차(Sequential) 추론한 속도와 ELECTRA가 64건씩 묶어(Batch=64) 추론한 속도를 비교한 수치입니다.
+> 1. **실버 라벨(Silver Label) & 혼합 이력 단서**: 테스트 정답은 사람이 직접 단 골드 라벨이 아니라 `Gemma 4 12B QAT`가 생성한 자동 라벨이므로 "교사 LLM과 학생 ELECTRA의 일치도"에 가깝습니다 (`2,541건` 라벨 중 초기 `1,487건`은 레거시 `random`, 신규 `1,054건`은 `60:40` 추적; 선별 `500건`은 `--think` 추론 모드로 재라벨링). 전체 불일치율 `4.1%` 외에 홀드아웃(`287건`) 불일치율(`17.4%`)을 별도 집계합니다.
+> 2. **다수 클래스(`not_mentioned`) 착시 & 희소 표본**: 전체 정확도 `96.69%`는 대부분 `not_mentioned`를 맞힌 결과입니다. 실제 서비스에 중요한 `negative`/`mixed` 클래스는 테스트셋(`287건`) 내 표본 수가 속성당 **`negative 1~2건`, `mixed 0~3건` (`n<10`)**으로 매우 적으므로, 미등장 클래스(F1=0)까지 포함한 **4클래스 전체 `Macro-F1` (`0.6346`)**과 **`Balanced Accuracy` (`79.23%`)**를 중심으로 해석해야 합니다. (참고: `02_train_electra.py`는 우선선별 배치를 **학습셋(`Train`)에는 포함하고 검증·테스트셋(`Val`/`Test`)에서만 제외**합니다. 또한 `06` 반복 배치 루프에서는 선행 배치가 불만 리뷰를 먼저 가져간 뒤 남은 풀에서 후속 `random` 40%를 뽑기 때문에 반복할수록 평가셋의 부정·복합 비율이 줄어드는 알려진 한계가 있습니다.)
+> 3. **비교 조건이 다른 가속비**: `827.0배` 가속은 LLM(`think=false`)이 1건씩 순차 추론한 속도와 ELECTRA가 64건씩 묶어(Batch=64) 추론한 속도를 비교한 수치입니다. (`--think` 사용 시 교사 추론은 평균 `15.85초/건`)
 
 ---
 
@@ -132,7 +133,7 @@ uv run python -m unittest discover -s tests -v
 | **공통** | [`absa_common.py`](absa_common.py) | [공통 모듈 및 Multi-Head 모델](docs/absa_common.md) | 6×4 상수, PII 마스킹, 누수 방지 분할, `supports_native_bf16`, `MultiHeadElectraClassifier` |
 | **저장소** | [`absa_db.py`](absa_db.py) | [SQLite WAL 저장소 설계](docs/absa_db.md) | `WAL` 모드, `ON CONFLICT DO UPDATE`, `selection_source`, `text_hash` 기반 `is_stale` 전파 |
 | **이관** | [`migrate_to_sqlite.py`](migrate_to_sqlite.py) | [샘플 적재 및 데이터 이관](docs/migrate_to_sqlite.md) | `--sample-csv` 실습 적재, 멱등성 JSONL 마이그레이션, 온디맨드 Export |
-| **1단계** | [`01_label_ollama.py`](01_label_ollama.py) | [Gemma 4 구조화 실버 라벨링](docs/01_label_ollama.md) | Structured JSON Schema 강제, 12B→e4b 폴백, VRAM 언로드 |
+| **1단계** | [`01_label_ollama.py`](01_label_ollama.py) | [Gemma 4 구조화 실버 라벨링](docs/01_label_ollama.md) | Structured JSON Schema 강제, `--think` / `--ids-file` 선별 재라벨링, 12B→e4b 폴백 |
 | **2단계** | [`02_train_electra.py`](02_train_electra.py) | [KcELECTRA 파인튜닝](docs/02_train_electra.md) | 클래스 가중치(`max=5.0`), 네이티브 `bf16` 가드, `split_ids.json` 저장, 조기 종료 |
 | **3단계** | [`03_analyze_reviews.py`](03_analyze_reviews.py) | [버전·증분 추론 및 리포트](docs/03_analyze_reviews.md) | `AnalysisRun` 이력 관리, `--incremental` 추론, 매장별 집계 |
 
@@ -152,7 +153,8 @@ uv run python -m unittest discover -s tests -v
 |------|-------------|-----------|----------------|
 | **0단계** | [`00_collect_naver.py`](00_collect_naver.py) | [2단계 수집기 및 차단 방어](docs/00_collect_naver.md) | Phase A/B 분리, API 인터셉션, 필터칩 순회, 쿨다운·차단 체크포인트 |
 | **6단계** | [`06_collect_until_target.py`](06_collect_until_target.py) | [목표 달성 자동 루프 오케스트레이터](docs/06_collect_until_target.md) | `00→05→01→04→05` 반복 제어 및 조기 종료 조건 |
-| **7단계** | [`07_audit_mvp.py`](07_audit_mvp.py) | [9대 관점 MVP 종합 감사](docs/07_audit_mvp.md) | 일관성·모순·오류·충돌·성능·최신성·가치·효율·교안 난이도 3자 절충 평가 |
+| **7단계** | [`07_audit_mvp.py`](07_audit_mvp.py) | [9대 관점 MVP 종합 감사](docs/07_audit_mvp.md) | 일관성·모순(홀드아웃)·오류·충돌·성능(`n<10`)·최신성·가치(`conf>=0.70`)·효율·교안 난이도 평가 |
+| **8단계** | [`08_compare_think_mode.py`](08_compare_think_mode.py) | [Gemma 4 추론 모드 비교](docs/08_compare_think_mode.md) | `think=False` vs `think=True` 일치율·`Cohen's kappa`·속도 비교 및 골드 검수용 CSV 추출 |
 
 ---
 

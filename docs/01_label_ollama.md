@@ -40,7 +40,8 @@ flowchart TD
 | 요소 | 역할 | 훈련생 포인트 |
 |------|------|---------------|
 | `JSON_SCHEMA` | JSON Schema | Ollama가 토큰 생성 단계에서 6개 속성 키와 4개 enum 값 외에는 출력하지 못하게 제한 |
-| `think: false` | 추론 비활성화 | 불필요한 생각(CoT) 토큰 생성을 꺼서 건당 라벨링 속도를 ~2초로 단축 |
+| `think: false` / `--think` | 추론 제어 | 기본(`think=false`)은 ~2초/건 고속 라벨링, `--think` 시 `num_ctx=8192`, `timeout=600`, 모델명 `+think`로 고품질 추론 라벨링 |
+| `--ids-file` | 선별 재라벨링 | 지정한 `review_id` 목록(`.txt`/`.json`)만 골라 `--overwrite` 재라벨링 (전수 재라벨링 비용 절감) |
 | `select_initial_model()` | 폴백 전략 | 12B 모델이 없거나 HTTP 실패 시 더 가벼운 `gemma4:e4b-it-qat`으로 자동 전환 |
 | `unload_ollama_model()` | 선택적 VRAM 해제 | 공용 서버에서는 기본 비활성(`--no-unload-after`), 단독 실행 시 `--unload-after`로 VRAM 회수 |
 
@@ -61,11 +62,15 @@ flowchart TD
 
 ## 5. 실행 예시 및 예상 출력
 ```bash
+# 1) 기본 고속 실버 라벨링 (think=false, ~2초/건)
 uv run 01_label_ollama.py --db data/absa.db --limit 60
-# [Labeling] DB reviews=60, Fresh=0, Stale=0, Selected pending=60
+# [Labeling] DB reviews=60, Fresh=0, Stale=0, Selected pending=60, think=False (num_ctx=2048, timeout=240s)
 # Labeling (gemma4:12b-it-qat): 100%|██████| 60/60 [01:58<00:00, 1.97s/it]
 # [Done] Labeled 60 reviews, failed 0. Saved to: data/absa.db
-# [Ollama] 기본(--no-unload-after) 실행 시 공용 서버 모델을 유지합니다. (단독 실행 시 --unload-after 추가)
+# [Ollama] --no-unload-after active: keeping model warm on shared server.
+
+# 2) 선별 고품질 추론 라벨링 (--think + --ids-file, model='<model>+think'로 이력 구분)
+uv run 01_label_ollama.py --db data/absa.db --think --overwrite --ids-file outputs/teacher2/relabel_candidates.txt
 ```
 
 ---
@@ -75,4 +80,4 @@ uv run 01_label_ollama.py --db data/absa.db --limit 60
   - 별도 터미널이나 서비스에서 `ollama serve`가 실행 중인지, `ollama list`에 `gemma4:12b-it-qat`이 있는지 확인하세요. (팀 공용 서버에는 `gemma4:12b-it-qat`이 기본 설치되어 있으며, `e4b` 폴백은 로컬에 `gemma4:e4b-it-qat`이 설치된 경우에만 동작합니다.)
 
 ---
-이전: [0단계 수집기 (`00_collect_naver.md`)](00_collect_naver.md) | 다음: [2단계: KcELECTRA 파인튜닝 (`02_train_electra.md`)](02_train_electra.md)
+이전: [0단계 수집기 (`00_collect_naver.md`)](00_collect_naver.md) | 다음: [2단계: KcELECTRA 파인튜닝 (`02_train_electra.md`)](02_train_electra.md) | 부록: [추론 모드 비교 (`08_compare_think_mode.md`)](08_compare_think_mode.md)

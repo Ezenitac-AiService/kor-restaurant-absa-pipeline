@@ -184,15 +184,21 @@ def audit_consistency(conn: sqlite3.Connection, analysis_dir: str) -> Dict[str, 
     }
 
 
-# [2. 모순] 교사-학생 불일치율과 부정 단서 포함 리뷰의 미포착 모순을 탐지합니다.
-def audit_contradictions(conn: sqlite3.Connection) -> Dict[str, Any]:
-    """Check teacher-student disagreements and cue-level polarity contradictions."""
+# [2. 모순] 교사-학생 불일치율(전체/홀드아웃)과 부정 단서 포함 리뷰의 미포착 모순을 탐지합니다.
+def audit_contradictions(
+    conn: sqlite3.Connection,
+    model_dir: str = "outputs/model",
+) -> Dict[str, Any]:
+    """Check teacher-student disagreements (full & holdout) and cue-level contradictions."""
     run_id = _latest_completed_run_id(conn)
     if run_id is None:
         return {
             "compared_reviews": 0,
             "teacher_student_disagreements": 0,
             "disagreement_rate": 0.0,
+            "holdout_compared_reviews": 0,
+            "holdout_teacher_student_disagreements": 0,
+            "holdout_disagreement_rate": 0.0,
             "cue_contradictions": 0,
             "top_aspect_disagreements": {},
         }
@@ -213,7 +219,18 @@ def audit_contradictions(conn: sqlite3.Connection) -> Dict[str, Any]:
         (run_id,),
     ).fetchall()
 
+    # 학습 시 저장된 split_ids.json의 test 집합을 읽어 홀드아웃 불일치율을 별도 집계합니다.
+    split_ids_path = os.path.join(model_dir, "split_ids.json")
+    holdout_ids: set[str] = set()
+    if os.path.exists(split_ids_path):
+        try:
+            holdout_ids = {str(x) for x in load_json(split_ids_path).get("test", [])}
+        except Exception:
+            holdout_ids = set()
+
     disagreed_reviews = 0
+    holdout_compared = 0
+    holdout_disagreed = 0
     aspect_disagree = {a: 0 for a in ASPECTS}
     for row in rows:
         any_diff = False
@@ -223,6 +240,10 @@ def audit_contradictions(conn: sqlite3.Connection) -> Dict[str, Any]:
                 any_diff = True
         if any_diff:
             disagreed_reviews += 1
+        if str(row["review_id"]) in holdout_ids:
+            holdout_compared += 1
+            if any_diff:
+                holdout_disagreed += 1
 
     # Cue contradictions across all predictions in latest run
     pred_rows = conn.execute(
@@ -247,6 +268,9 @@ def audit_contradictions(conn: sqlite3.Connection) -> Dict[str, Any]:
         "compared_reviews": compared,
         "teacher_student_disagreements": disagreed_reviews,
         "disagreement_rate": round(disagreed_reviews / compared, 4) if compared > 0 else 0.0,
+        "holdout_compared_reviews": holdout_compared,
+        "holdout_teacher_student_disagreements": holdout_disagreed,
+        "holdout_disagreement_rate": round(holdout_disagreed / holdout_compared, 4) if holdout_compared > 0 else 0.0,
         "cue_contradictions": cue_contradictions,
         "cue_contradiction_rate": round(cue_contradictions / len(pred_rows), 4) if pred_rows else 0.0,
         "top_aspect_disagreements": dict(
@@ -638,9 +662,9 @@ def audit_freshness(conn: sqlite3.Connection, model_dir: str) -> Dict[str, Any]:
     }
 
 
-# [7. 가치] 분석 매장 중 실행 가능한 부정/복합 인사이트가 포착된 비율을 산출합니다.
-def audit_value(conn: sqlite3.Connection) -> Dict[str, Any]:
-    """Assess business utility across analyzed restaurants."""
+# [7. 가치] 신뢰도(conf>=0.70) 및 리뷰 비율 기준으로 실행 가능한 부정/복합 인사이트 매장을 산출합니다.
+def audit_value(conn: sqlite3.Connection, conf_threshold: float = 0.70) -> Dict[str, Any]:
+    """Assess business utility across analyzed restaurants with confidence-gated ratio metrics."""
     run_id = _latest_completed_run_id(conn)
     if run_id is None:
         return {
@@ -648,6 +672,9 @@ def audit_value(conn: sqlite3.Connection) -> Dict[str, Any]:
             "total_predictions": 0,
             "restaurants_with_negative_or_mixed": 0,
             "actionable_restaurant_ratio": 0.0,
+            "confident_neg_mix_restaurants": 0,
+            "confident_actionable_ratio": 0.0,
+            "confidence_threshold": conf_threshold,
             "aspect_mention_rates": {},
             "top_risk_restaurants": [],
         }
@@ -658,24 +685,38 @@ def audit_value(conn: sqlite3.Connection) -> Dict[str, Any]:
         grouped[p["restaurant_name"]].append(p)
 
     rest_with_neg_mix = 0
+    confident_neg_mix_restaurants = 0
     aspect_mentions = {a: 0 for a in ASPECTS}
     risk_rows = []
     for rest_name, rows in grouped.items():
         neg_mix_total = 0
+        confident_neg_mix_reviews = 0
         for r in rows:
+            has_conf_signal = False
+            confs = r.get("confidence", {})
             for a in ASPECTS:
                 lbl = r["predictions"][a]
                 if lbl != "not_mentioned":
                     aspect_mentions[a] += 1
                 if lbl in ("negative", "mixed"):
                     neg_mix_total += 1
+                    if float(confs.get(a, 0.0)) >= conf_threshold:
+                        has_conf_signal = True
+            if has_conf_signal:
+                confident_neg_mix_reviews += 1
         if neg_mix_total > 0:
             rest_with_neg_mix += 1
+        neg_mix_review_ratio = round(confident_neg_mix_reviews / len(rows), 4) if rows else 0.0
+        # 1건 우연 포착 과대집계를 막기 위해 신뢰도>=0.70 리뷰가 3% 이상이거나 3건 이상인 매장만 집계합니다.
+        if neg_mix_review_ratio >= 0.03 or confident_neg_mix_reviews >= 3:
+            confident_neg_mix_restaurants += 1
         risk_rows.append(
             {
                 "restaurant_name": rest_name,
                 "total_reviews": len(rows),
                 "neg_or_mix_signals": neg_mix_total,
+                "confident_neg_mix_reviews": confident_neg_mix_reviews,
+                "neg_mix_review_ratio": neg_mix_review_ratio,
             }
         )
 
@@ -687,6 +728,9 @@ def audit_value(conn: sqlite3.Connection) -> Dict[str, Any]:
         "total_predictions": n_preds,
         "restaurants_with_negative_or_mixed": rest_with_neg_mix,
         "actionable_restaurant_ratio": round(rest_with_neg_mix / n_rest, 4) if n_rest else 0.0,
+        "confident_neg_mix_restaurants": confident_neg_mix_restaurants,
+        "confident_actionable_ratio": round(confident_neg_mix_restaurants / n_rest, 4) if n_rest else 0.0,
+        "confidence_threshold": conf_threshold,
         "aspect_mention_rates": {
             a: round(aspect_mentions[a] / n_preds, 4) if n_preds else 0.0 for a in ASPECTS
         },
@@ -1074,23 +1118,38 @@ def write_audit_reports(report: Dict[str, Any], output_dir: str) -> Tuple[str, s
         )
     )
 
+    meta = report.get("run_metadata", {})
+    splits_meta = meta.get("split_sizes") or {}
+    split_str = (
+        f"train={splits_meta.get('train', '?')}, val={splits_meta.get('val', '?')}, test={splits_meta.get('test', '?')}"
+        if splits_meta
+        else "not-persisted"
+    )
+    holdout_str = (
+        f", holdout={ct['holdout_teacher_student_disagreements']}/{ct['holdout_compared_reviews']} "
+        f"({ct['holdout_disagreement_rate']*100:.1f}%)"
+        if ct.get("holdout_compared_reviews", 0) > 0
+        else ""
+    )
+
     lines = [
         "# MVP Comprehensive Audit & Evaluation Report",
         "",
         f"- **Generated At**: {report['generated_at']}",
         f"- **Database**: `{report['db_path']}` ({ef['db_size_mb']} MB)",
+        f"- **Run Metadata**: `checkpoint_hash={meta.get('checkpoint_hash', 'none')}`, `splits=({split_str})`, `prio_yield={meta.get('prio_yield_mode', 'unknown')}`, `readiness_tier={meta.get('readiness_tier', 'unknown')}`",
         "",
         "## 1. Executive Scorecard (9 Dimensions)",
         "",
         "| Dimension | Key Finding |",
         "|-----------|-------------|",
         f"| 1. Consistency | passed={c['passed']}, schema_v={c['schema_version']}, fk_err={c['fk_violations']}, summary_mismatch={c['summary_mismatches']} |",
-        f"| 2. Contradiction | teacher-student disagree={ct['teacher_student_disagreements']}/{ct['compared_reviews']} ({ct['disagreement_rate']*100:.1f}%), cue_contradictions={ct['cue_contradictions']} |",
+        f"| 2. Contradiction | teacher-student disagree={ct['teacher_student_disagreements']}/{ct['compared_reviews']} ({ct['disagreement_rate']*100:.1f}%){holdout_str}, cue_contradictions={ct['cue_contradictions']} |",
         f"| 3. Error | orphans={er['orphan_reviews']}, empty={er['empty_texts']}, short(<10)={er['short_texts_lt10']}, pii_rev={er['unmasked_pii_reviews']}, pii_rep={er['unmasked_pii_replies']} |",
         f"| 4. Conflict | synthetic_in_db={cf['synthetic_in_db']}, dup_ids={cf['duplicate_ids']}, stale_hash_mismatch={cf['stale_hash_mismatches']}, split_overlap={cf['split_overlap']} |",
         f"| 5. Performance | {perf_summary} |",
         f"| 6. Freshness (2026.12) | stale={fr['data_freshness']['labeled_stale']}/{fr['data_freshness']['labeled_fresh']+fr['data_freshness']['labeled_stale']}, Python {fr['runtime_versions']['python']}, PyTorch {fr['runtime_versions']['torch']} |",
-        f"| 7. Value | {vl['restaurants_with_negative_or_mixed']}/{vl['restaurants_analyzed']} restaurants ({vl['actionable_restaurant_ratio']*100:.1f}%) have actionable neg/mix signals |",
+        f"| 7. Value | {vl.get('confident_neg_mix_restaurants', vl['restaurants_with_negative_or_mixed'])}/{vl['restaurants_analyzed']} restaurants ({vl.get('confident_actionable_ratio', vl['actionable_restaurant_ratio'])*100:.1f}%) have conf>={vl.get('confidence_threshold', 0.7):.2f} actionable risk (raw>=1: {vl['restaurants_with_negative_or_mixed']}/{vl['restaurants_analyzed']}) |",
         f"| 8. Efficiency | {ef['reviews_per_restaurant']} rev/place, LLM {ef['llm_sec_per_review']}s/rev vs KcELECTRA {ef['electra_reviews_per_sec']} rev/s ({ef['speedup_factor']}x) |",
         f"| 9. Learning Difficulty | slots<30={ld['ml_difficulty']['slots_lt_30']}, slots<100={ld['ml_difficulty']['slots_lt_100']}, code={ld['code_complexity']['total_loc']} LOC ({ld['code_complexity']['total_scripts']} files) |",
         "",
@@ -1109,9 +1168,12 @@ def write_audit_reports(report: Dict[str, Any], output_dir: str) -> Tuple[str, s
             ap = pf["per_aspect"][a]
             neg = ap["per_class"]["negative"]
             mix = ap["per_class"]["mixed"]
+            # 표본이 10건 미만인 희소 클래스는 신뢰구간이 넓으므로 (n<10) 표시를 함께 남깁니다.
+            neg_tag = f"{neg['support']}, n<10" if neg["support"] < 10 else f"{neg['support']}"
+            mix_tag = f"{mix['support']}, n<10" if mix["support"] < 10 else f"{mix['support']}"
             lines.append(
                 f"| {a} | {ap['macro_f1']:.4f} | {ap.get('balanced_accuracy', 0.0)*100:.2f}% | "
-                f"{ap['accuracy']*100:.2f}% | {neg['f1']:.4f} ({neg['support']}) | {mix['f1']:.4f} ({mix['support']}) |"
+                f"{ap['accuracy']*100:.2f}% | {neg['f1']:.4f} ({neg_tag}) | {mix['f1']:.4f} ({mix_tag}) |"
             )
         lines.append("")
 
@@ -1157,7 +1219,7 @@ def main() -> None:
     conn = get_readonly_connection(args.db)
     try:
         consistency = audit_consistency(conn, args.analysis_dir)
-        contradiction = audit_contradictions(conn)
+        contradiction = audit_contradictions(conn, model_dir=args.model_dir)
         error = audit_errors(conn, args.model_dir)
         conflict = audit_conflicts(conn, model_dir=args.model_dir, seed=args.seed)
         performance, test_details = audit_performance(
@@ -1178,8 +1240,47 @@ def main() -> None:
             max_samples=args.max_hard_samples,
             low_conf_threshold=args.low_conf_threshold,
         )
+        real_labels = get_labeled_reviews(conn, include_stale=False)
     finally:
         conn.close()
+
+    total_lbl = len(real_labels)
+    polar_counts = [
+        sum(1 for r in real_labels if r["labels"][a] == lbl)
+        for a in ASPECTS
+        for lbl in ("positive", "negative")
+    ]
+    min_polar = min(polar_counts) if polar_counts else 0
+    sparse_slots = sum(
+        1
+        for a in ASPECTS
+        for lbl in ("positive", "negative", "mixed")
+        if sum(1 for r in real_labels if r["labels"][a] == lbl) < 100
+    )
+    readiness_tier = (
+        "insufficient"
+        if (total_lbl < 300 or min_polar < 15)
+        else ("pilot-ready" if (total_lbl < 1000 or sparse_slots > 0) else "production-ready")
+    )
+    split_sizes = None
+    split_ids_path = os.path.join(args.model_dir, "split_ids.json")
+    if os.path.exists(split_ids_path):
+        try:
+            sp = load_json(split_ids_path)
+            split_sizes = {k: len(sp.get(k, [])) for k in ("train", "val", "test")}
+        except Exception:
+            split_sizes = None
+    ckpt_hash = (
+        freshness.get("checkpoint", {}).get("hash")
+        or error.get("checkpoint_hash")
+        or "none"
+    )
+    run_metadata = {
+        "checkpoint_hash": ckpt_hash[:12] if isinstance(ckpt_hash, str) and ckpt_hash != "none" else "none",
+        "split_sizes": split_sizes,
+        "prio_yield_mode": efficiency.get("priority_vs_random_neg_mixed_yield", {}).get("mode", "unknown"),
+        "readiness_tier": readiness_tier,
+    }
 
     report = {
         "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
@@ -1188,6 +1289,7 @@ def main() -> None:
         "analysis_dir": args.analysis_dir,
         "augment_path": args.augment_input,
         "hard_samples_exported": hard_count,
+        "run_metadata": run_metadata,
         "dimensions": {
             "consistency": consistency,
             "contradiction": contradiction,

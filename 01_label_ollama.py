@@ -118,21 +118,23 @@ def validate_labels(obj: Any) -> Optional[Dict[str, str]]:
     return cleaned
 
 
-# [LLM 호출] format=LABEL_SCHEMA와 think=false로 구조화된 JSON 라벨을 요청합니다.
+# [LLM 호출] format=JSON_SCHEMA로 구조화된 JSON 라벨을 요청합니다 (--think 시 추론 모드 활성화).
 def call_ollama_label(
     ollama_url: str,
     model_name: str,
     review_text: str,
     num_ctx: int,
     timeout: int = 240,
-) -> Dict[str, str]:
+    think: bool = False,
+    return_meta: bool = False,
+) -> Any:
     """Send a single review to Ollama /api/chat with JSON schema enforcement."""
     url = f"{ollama_url.rstrip('/')}/api/chat"
-    # think=false로 불필요한 추론 텍스트를 끄고, format=LABEL_SCHEMA로 JSON 구조를 강제합니다.
+    # think=True이면 추론(CoT) 후 JSON 출력, False이면 추론을 꺼서 빠른 라벨링을 수행합니다.
     payload = {
         "model": model_name,
         "stream": False,
-        "think": False,
+        "think": bool(think),
         "format": JSON_SCHEMA,
         "options": {"num_ctx": num_ctx, "temperature": 0.0},
         "messages": [
@@ -143,11 +145,15 @@ def call_ollama_label(
     # 로컬 Ollama /api/chat API를 호출해 6속성 감성 라벨 JSON을 받아옵니다.
     resp = requests.post(url, json=payload, timeout=timeout)
     resp.raise_for_status()
-    content = resp.json().get("message", {}).get("content", "")
+    msg = resp.json().get("message", {})
+    content = msg.get("content", "")
+    thinking = str(msg.get("thinking") or "")
     parsed = json.loads(content)
     validated = validate_labels(parsed)
     if validated is None:
         raise ValueError(f"Schema validation failed for response: {content[:200]}")
+    if return_meta:
+        return validated, len(thinking)
     return validated
 
 
@@ -193,10 +199,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ollama-url", type=str, default=DEFAULT_OLLAMA_URL)
     parser.add_argument("--ollama-model", type=str, default=DEFAULT_PRIMARY_MODEL)
     parser.add_argument("--fallback-model", type=str, default=DEFAULT_FALLBACK_MODEL)
-    parser.add_argument("--num-ctx", type=int, default=DEFAULT_NUM_CTX)
+    parser.add_argument("--num-ctx", type=int, default=None, help="Context size (default 2048, or 8192 with --think)")
+    parser.add_argument("--timeout", type=int, default=None, help="Request timeout seconds (default 240, or 600 with --think)")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--ids-file", type=str, default=None, help="Optional file (txt/json) of review_ids to target")
     parser.add_argument("--max-retries", type=int, default=3)
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument(
+        "--think",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable Gemma 4 reasoning mode (think=True) for higher-quality silver labels.",
+    )
     parser.add_argument(
         "--unload-after",
         action=argparse.BooleanOptionalAction,
@@ -205,26 +219,49 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# [대상 ID 로드] --ids-file이 주어지면 선별 재라벨링할 review_id 집합을 읽습니다.
+def _load_target_ids(ids_file: Optional[str]) -> Optional[Set[str]]:
+    if not ids_file:
+        return None
+    with open(ids_file, "r", encoding="utf-8") as f:
+        raw = f.read().strip()
+    if not raw:
+        return set()
+    if raw.startswith("["):
+        return {str(x).strip() for x in json.loads(raw) if str(x).strip()}
+    return {line.strip() for line in raw.splitlines() if line.strip()}
+
+
 # [진입점] DB에서 대기 리뷰를 조회해 1건씩 라벨링하고 짧은 트랜잭션으로 SQLite에 저장합니다.
 def main() -> None:
     """Run incremental Ollama labeling against SQLite with schema validation and fallback."""
     args = parse_args()
+    # --think 활성화 시 생각 토큰 공간을 위해 num_ctx=8192, timeout=600초를 기본값으로 사용합니다.
+    num_ctx = args.num_ctx if args.num_ctx is not None else (8192 if args.think else DEFAULT_NUM_CTX)
+    timeout = args.timeout if args.timeout is not None else (600 if args.think else 240)
+    target_ids = _load_target_ids(args.ids_file)
     init_db(args.db)
 
     conn = get_connection(args.db)
     try:
         stats = get_db_stats(conn)
+        fetch_limit = None if target_ids is not None else args.limit
         if args.overwrite:
-            pending = get_all_reviews(conn, limit=args.limit)
+            pending = get_all_reviews(conn, limit=fetch_limit)
         else:
             # DB에서 아직 라벨이 없거나(NULL) 본문이 수정된(is_stale=1) 리뷰만 우선순위 순으로 가져옵니다.
-            pending = get_pending_reviews(conn, limit=args.limit, include_stale=True)
+            pending = get_pending_reviews(conn, limit=fetch_limit, include_stale=True)
+        if target_ids is not None:
+            pending = [r for r in pending if str(r["review_id"]) in target_ids]
+            if args.limit is not None and args.limit > 0:
+                pending = pending[: args.limit]
     finally:
         conn.close()
 
     print(
         f"[Labeling] DB reviews={stats['reviews']}, Fresh={stats['labeled_fresh']}, "
-        f"Stale={stats['labeled_stale']}, Selected pending={len(pending)}"
+        f"Stale={stats['labeled_stale']}, Selected pending={len(pending)}, think={args.think} "
+        f"(num_ctx={num_ctx}, timeout={timeout}s)"
     )
 
     if not pending:
@@ -238,15 +275,23 @@ def main() -> None:
 
     success_count = 0
     fail_count = 0
+    empty_thinking_count = 0
 
     # 대기 중인 리뷰를 하나씩 순회하며 Ollama로 라벨링합니다.
-    for rec in tqdm(pending, desc=f"Labeling ({active_model})"):
+    for rec in tqdm(pending, desc=f"Labeling ({active_model}{'+think' if args.think else ''})"):
         labels: Optional[Dict[str, str]] = None
+        thinking_len = 0
         # 네트워크 오류나 JSON 파싱 실패 시 최대 3회까지 재시도합니다.
         for attempt in range(1, args.max_retries + 1):
             try:
-                labels = call_ollama_label(
-                    args.ollama_url, active_model, rec["text"], args.num_ctx
+                labels, thinking_len = call_ollama_label(
+                    args.ollama_url,
+                    active_model,
+                    rec["text"],
+                    num_ctx,
+                    timeout=timeout,
+                    think=args.think,
+                    return_meta=True,
                 )
                 break
             except (requests.RequestException, json.JSONDecodeError, ValueError) as exc:
@@ -267,10 +312,14 @@ def main() -> None:
                     )
 
         if labels is not None:
+            if args.think and thinking_len == 0:
+                empty_thinking_count += 1
+            # 추론 모드로 생성된 라벨은 '+think' 접미사로 모델 이력을 구분합니다.
+            stored_model = f"{active_model}+think" if args.think else active_model
             out_rec = {
                 "review_id": rec["review_id"],
                 "labels": labels,
-                "model": active_model,
+                "model": stored_model,
                 "label_source": "ollama",
                 "labeled_text_hash": rec.get("text_hash", ""),
             }
@@ -288,6 +337,11 @@ def main() -> None:
         f"[Done] Labeled {success_count} reviews, failed {fail_count}. "
         f"Saved to: {args.db}"
     )
+    if args.think and empty_thinking_count > 0:
+        print(
+            f"[WARNING] --think was enabled, but {empty_thinking_count}/{success_count} "
+            "responses returned empty 'thinking' (check Ollama version/model compatibility)."
+        )
     if args.unload_after:
         unload_ollama_model(args.ollama_url, active_model)
 

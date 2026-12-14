@@ -59,7 +59,7 @@ flowchart LR
    - RTX 3060(Ampere, Compute Capability 8.6)에서는 `torch.bfloat16` AMP로 속도와 메모리를 절약합니다.
 3. **3단계: 최적 체크포인트 저장 및 Balanced Accuracy·Macro-F1 평가**
    - `outputs/model/best_electra_absa.pt`와 `model_config.json`, `split_ids.json`, `eval_report.json`을 저장하고, **Macro-F1**과 **Balanced Accuracy**(클래스별 재현율 평균)를 함께 출력합니다.
-   - 선별 `500건` `--think` 재라벨링 데이터 반영 후 홀드아웃(`287건`) 기준 **Balanced Accuracy `79.23%`**, **Macro-F1 `0.6346`**으로 개선되었으나, 일부 희소 슬롯(`n<10`)의 `0.0000` F1 한계와 개선 로드맵은 [README 요약](../README.md#31-추론-모드--think-적용-평가-좋은-점-vs-한계점) 및 [8단계 추론 비교 문서](08_compare_think_mode.md)를 참고하세요.
+   - 선별 `500건` `--think` 재라벨링 데이터 반영 후 홀드아웃(`287건`) 기준 **Balanced Accuracy `79.23%`**, **Macro-F1 `0.6346`**으로 개선되었으나, 일부 희소 슬롯(`n<10`)의 `0.0000` F1 한계와 개선 로드맵은 [README 평가 요약](../README.md#3-mvp-실증-및-9대-관점-감사-성과) 및 [8단계 추론 비교 문서](08_compare_think_mode.md)를 참고하세요.
 
 ---
 

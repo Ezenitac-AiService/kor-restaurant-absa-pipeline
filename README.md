@@ -9,10 +9,9 @@
 
 로컬 LLM(**Gemma 4 12B QAT**)의 구조화 라벨링(Teacher)과 경량 한국어 인코더(**KcELECTRA-base-v2022**) 파인튜닝(Student)을 결합하고, **SQLite WAL 저장소**로 중복·갱신·증분 학습/분석을 관리하는 **6속성 × 4클래스 한국어 음식점 리뷰 ABSA(Aspect-Based Sentiment Analysis)** 교육용 파이프라인입니다.
 
-> [!IMPORTANT]
-> **교안의 목적과 목표 범위 (Transfer Learning & Knowledge Distillation)**
-> - 본 저장소는 **전이학습(Transfer Learning)과 지식 증류(Knowledge Distillation)**를 통해 무거운 교사 LLM(`Gemma 4 12B QAT`)의 판단을 경량 인코더(`KcELECTRA-base-v2022`)로 옮겨 **실용적인 추론 속도(`~827배` 가속)와 재현 가능한 파이프라인**을 구현하는 과정을 가르치는 **교육용 교안**입니다.
-> - 따라서 완성 모델의 **절대 정확도 80~90% 달성은 본 교안의 목표가 아니며**, 추가 데이터 확보와 성능 고도화는 훈련생이 직접 프로젝트를 수행하며 달성해야 할 과제입니다.
+**교안의 목적과 목표 범위 (Transfer Learning & Knowledge Distillation)**
+- 본 저장소는 **전이학습(Transfer Learning)과 지식 증류(Knowledge Distillation)**를 통해 무거운 교사 LLM(`Gemma 4 12B QAT`)의 판단을 경량 인코더(`KcELECTRA-base-v2022`)로 옮겨 **실용적인 추론 속도(`~827배` 가속)와 재현 가능한 파이프라인**을 구현하는 과정을 가르치는 **교육용 교안**입니다.
+- 따라서 완성 모델의 **절대 정확도 80~90% 달성은 본 교안의 목표가 아니며**, 추가 데이터 확보와 성능 고도화는 훈련생이 직접 프로젝트를 수행하며 달성해야 할 과제입니다.
 
 > [!IMPORTANT]
 > **교육·연구 목적 및 법적 준수 안내 (Educational & Research Use Only)**

@@ -44,4 +44,45 @@ uv run 08_compare_think_mode.py --split-ids outputs/model/split_ids.json --split
 ```
 
 ---
+
+## 5. 실증 비교·재학습 평가 결과 (좋은 점 vs 한계점)
+
+`split_ids.json`의 홀드아웃 테스트셋(`287건`)에 대해 `08_compare_think_mode.py`를 실행하고, 고가치 후보 `500건`을 `01_label_ollama.py --think --overwrite`로 재라벨링한 뒤 `05` → `02` → `03` → `07`을 재실행한 실측 결과입니다.
+
+### 5.1 교사 모델 추론 모드 비교 (`think=False` vs `think=True`, `test=287`)
+- `empty_thinking_count = 0` (287건 모두 정상 추론 생성), 평균 소요 시간 **`15.85초/건`**, 전체 완전 일치율 **`88.15%`**
+- 속성별 일치율 / `Cohen's kappa`: `taste` `96.86% / 0.8612`, `portion` `96.52% / 0.8389`, `price` `99.30% / 0.9549`, `cleanliness` `99.30% / 0.9684`, `atmosphere` `96.17% / 0.9242`, `kindness` `98.26% / 0.9588`
+
+### 5.2 학생 모델(KcELECTRA) 평가: 좋은 점과 한계점
+- **좋은 점 (강점)**:
+  - **희소 클래스 재현율 대폭 개선**: `Balanced Accuracy` **`65.51% → 79.23%` (`+13.72%p`)**, `Mean Macro-F1` **`0.5425 → 0.6346` (`+0.0921`)**, `Accuracy` `96.69%`
+  - **주요 부정·복합 포착**: `portion` 부정 F1 `1.0000` (`2건, n<10`), `cleanliness` 부정 F1 `1.0000` (`1건, n<10`), `kindness` 부정 F1 `0.8000` (`2건, n<10`), `taste` 복합 F1 `0.4444` (`3건, n<10`)
+  - **무결성·가치 분리**: `fk_err=0`, `summary_mismatch=0`, `synthetic_in_db=0`, `split_overlap=0`, 홀드아웃 불일치율(`17.4%`)과 전체 불일치율(`4.1%`) 분리 집계, 고신뢰(`conf>=0.70`) 위험 매장 `15/31곳 (48.4%)` 산출
+- **한계점**:
+  - **극희소 표본(`n<10`) 및 `0.0` F1 슬롯**: 테스트셋(`287건`) 내 `negative` `1~2건`, `mixed` `0~3건`뿐이라 `taste` 부정(`2건`), `price` 부정(`1건`), `atmosphere` 복합(`1건`) 및 4개 속성 `mixed`(`0건`)의 F1이 `0.0000`이며 통계적 신뢰구간이 매우 넓습니다.
+  - **데이터 준비 등급 미달**: 전체 유효 라벨 `2,541건` 중 `slots<30 = 12`, `slots<100 = 12`로 **`readiness_tier = insufficient`** 상태가 유지됩니다.
+  - **실버 라벨 상한 & 부분 적용**: 테스트 정답 역시 `Gemma 4` 실버 라벨(`2,041건` `think=False` + `500건` `think=True`)이므로 절대 정확도가 아니라 교사-학생 일치도를 측정한 값이며, `--think` 속도(`15.85초/건`) 제약으로 일부만 보강되었습니다.
+
+---
+
+## 6. 한계 극복을 위한 단계별 개선 가이드
+
+1. **골드 라벨 검수 시트 작성 (200~300건)**:
+   - `outputs/teacher2/disagreements_for_review.csv`의 `*_gold` 컬럼과 무작위 표본을 2인이 독립 라벨링(`Cohen's kappa` 측정)하여 교사·학생 모델의 절대 정확도를 확인합니다.
+2. **약한 희소 슬롯 집중 보강 (`taste`·`price` 부정, `mixed` 전체)**:
+   ```bash
+   # 부족 슬롯 진단 후 부정/복합 단서 리뷰 우선 선별 및 학습 전용 증강
+   uv run 04_budget_analysis.py --db data/absa.db --mode diagnose --min-per-class 15
+   uv run 05_prioritize_and_augment.py --mode augment --db data/absa.db --target-per-slot 100 --max-augment 600
+   ```
+3. **비혼잡 시간대 `--think` 점진 확대**:
+   ```bash
+   # 추가 선별 ID 목록을 만들어 --think 재라벨링 후 재학습·재감사
+   uv run 01_label_ollama.py --db data/absa.db --think --overwrite --ids-file outputs/teacher2/relabel_candidates.txt
+   uv run 02_train_electra.py --db data/absa.db --augment-input outputs/augmented_reviews.jsonl --epochs 10 --class-weights
+   uv run 07_audit_mvp.py --db data/absa.db --model-dir outputs/model --analysis-dir outputs/analysis
+   ```
+4. **표본 확보(`n >= 10`) 후 임계값·손실 튜닝**: 각 속성 테스트셋의 `negative`/`mixed` 표본이 `10건` 이상 확보된 뒤 클래스별 확률 임계값 보정을 적용해 정밀도·재현율 균형을 맞춥니다.
+
+---
 이전: [7단계: 9대 관점 MVP 종합 감사 (`07_audit_mvp.md`)](07_audit_mvp.md) | [← README로 돌아가기](../README.md)

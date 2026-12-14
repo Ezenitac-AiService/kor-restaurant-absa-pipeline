@@ -47,6 +47,9 @@ flowchart TD
 | 5 | **성능 (`Performance`)** | `split_ids.json` 고정 홀드아웃 Test셋 4클래스 `Macro-F1` · `Balanced Accuracy` · `Acc`, 혼동행렬, `support<10`(`n<10`) 표기 |
 | 6 | **최신성 (`Freshness`)** | 데이터 `is_stale` 비율 + 2026.12 라이브러리·방법론 트렌드(Soft-label, Dual Filtering 등) 대조 |
 | 7 | **가치 (`Value`)** | `conf >= 0.70` 고신뢰 부정/복합 리뷰 비율(`>=3%` 또는 `>=3건`) 기준 실행 가능한 위험 매장 비율 (원시 1건 이상 참고치 병기) |
+
+> [!NOTE]
+> 최신 감사(`audit_report.md`)에서는 `holdout` 불일치율(`17.4%`), `conf >= 0.70` 위험 매장(`15/31곳`, `48.4%`), 그리고 희소 슬롯 부족(`slots<30 = 12`, `readiness_tier = insufficient`)이 함께 진단됩니다. 평가의 좋은 점·한계점 및 단계별 개선 가이드는 [8단계 추론 모드 비교 (`08_compare_think_mode.md`)](08_compare_think_mode.md)를 참고하세요.
 | 8 | **효율 (`Efficiency`)** | 매장당 리뷰 수, DB 용량, LLM 순차(1건) 대비 KcELECTRA 배치(64건) 추론 가속비, 우선순위 적중률 |
 | 9 | **학습 난이도 (`Learning Difficulty`)** | ML 클래스 불균형 + 파이썬 AST 코드 복잡도 + **성능×최신성×교안 난이도 3자 절충표** |
 

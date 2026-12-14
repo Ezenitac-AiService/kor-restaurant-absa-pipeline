@@ -234,6 +234,53 @@ class TestAuditMvp(unittest.TestCase):
         finally:
             ro.close()
 
+    def test_checkpoint_hash_and_compare_baseline_guard(self) -> None:
+        from absa_db import compute_checkpoint_hash, get_connection
+        m08 = importlib.import_module("08_compare_think_mode")
+
+        model_dir = os.path.join(self.tmp.name, "model_ckpt")
+        os.makedirs(model_dir, exist_ok=True)
+        with open(os.path.join(model_dir, "best_electra_absa.pt"), "wb") as f:
+            f.write(b"dummy-checkpoint-bytes")
+        ckpt_hash = compute_checkpoint_hash(model_dir)
+        self.assertIsNotNone(ckpt_hash)
+        self.assertEqual(len(ckpt_hash[:12]), 12)
+
+        # Fallback to snapshotted baseline_labels when DB row was overwritten with +think
+        snap_rec = [
+            {
+                "review_id": "r1",
+                "baseline_labels": {a: "positive" if a == "taste" else "not_mentioned" for a in ASPECTS},
+                "labels": {a: "mixed" if a == "taste" else "not_mentioned" for a in ASPECTS},
+                "thinking_len": 50,
+                "elapsed_sec": 4.0,
+            }
+        ]
+        summary, diffs = m08.compute_think_agreement({}, snap_rec)
+        self.assertEqual(summary["compared_reviews"], 1)
+        self.assertEqual(len(diffs), 1)
+        self.assertEqual(diffs[0]["taste_base"], "positive")
+
+        # Export relabel candidates excluding 'test' split ('r2')
+        split_path = os.path.join(model_dir, "split_ids.json")
+        with open(split_path, "w", encoding="utf-8") as f:
+            json.dump({"seed": 42, "train": ["r1"], "val": [], "test": ["r2"]}, f)
+        cand_path = os.path.join(self.tmp.name, "cands.txt")
+        conn = get_connection(self.db_path)
+        try:
+            conn.execute("UPDATE reviews SET selection_source = 'prioritized', priority_score = 15.0 WHERE review_id = 'r1'")
+            conn.commit()
+            cnt = m08.export_relabel_candidates(
+                conn, cand_path, split_ids_path=split_path, exclude_split="test", limit=10
+            )
+        finally:
+            conn.close()
+        self.assertEqual(cnt, 1)
+        with open(cand_path, "r", encoding="utf-8") as f:
+            cands = {line.strip() for line in f if line.strip()}
+        self.assertIn("r1", cands)
+        self.assertNotIn("r2", cands)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -43,6 +43,7 @@ from absa_common import (
 from absa_db import (
     DEFAULT_DB_PATH,
     SCHEMA_VERSION,
+    compute_checkpoint_hash,
     compute_text_hash,
     get_labeled_reviews,
     get_predictions_for_run,
@@ -1270,11 +1271,7 @@ def main() -> None:
             split_sizes = {k: len(sp.get(k, [])) for k in ("train", "val", "test")}
         except Exception:
             split_sizes = None
-    ckpt_hash = (
-        freshness.get("checkpoint", {}).get("hash")
-        or error.get("checkpoint_hash")
-        or "none"
-    )
+    ckpt_hash = compute_checkpoint_hash(args.model_dir) or "none"
     run_metadata = {
         "checkpoint_hash": ckpt_hash[:12] if isinstance(ckpt_hash, str) and ckpt_hash != "none" else "none",
         "split_sizes": split_sizes,

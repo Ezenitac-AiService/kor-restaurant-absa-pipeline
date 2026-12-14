@@ -19,6 +19,7 @@ from absa_common import ASPECTS, LABELS, load_json, save_json
 from absa_db import DEFAULT_DB_PATH, get_connection, get_labeled_reviews
 
 _label_mod = importlib.import_module("01_label_ollama")
+_audit_mod = importlib.import_module("07_audit_mvp")
 
 
 def parse_args() -> argparse.Namespace:
@@ -37,7 +38,88 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--max-retries", type=int, default=3)
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument(
+        "--export-relabel-candidates",
+        type=str,
+        default=None,
+        help="Optional output path to export prioritized review_ids for selective --think relabeling.",
+    )
+    parser.add_argument(
+        "--exclude-split",
+        type=str,
+        default=None,
+        help="Optional split name in --split-ids (e.g. 'test') to exclude when exporting relabel candidates.",
+    )
+    parser.add_argument("--candidate-limit", type=int, default=500)
     return parser.parse_args()
+
+
+# [선별 후보 추출] 교사-학생 불일치 -> 우선선별 -> 부정 단서 순으로 --think 재라벨링 후보 ID를 추출합니다.
+def export_relabel_candidates(
+    conn: Any,
+    output_path: str,
+    split_ids_path: Optional[str] = None,
+    exclude_split: Optional[str] = None,
+    limit: int = 500,
+) -> int:
+    """Export prioritized non-+think review_ids (disagreements -> prioritized -> cues) for --think relabeling."""
+    all_labeled = get_labeled_reviews(conn, include_stale=False)
+    excluded: set[str] = set()
+    if exclude_split and split_ids_path and os.path.exists(split_ids_path):
+        excluded = {str(x) for x in load_json(split_ids_path).get(exclude_split, [])}
+
+    run_id = _audit_mod._latest_completed_run_id(conn)
+    preds_by_id: Dict[str, Dict[str, str]] = {}
+    if run_id is not None:
+        pred_rows = conn.execute(
+            "SELECT review_id, taste, portion, price, cleanliness, atmosphere, kindness "
+            "FROM review_predictions WHERE run_id = ?",
+            (run_id,),
+        ).fetchall()
+        preds_by_id = {
+            str(pr["review_id"]): {a: pr[a] for a in ASPECTS} for pr in pred_rows
+        }
+
+    disagreements: List[str] = []
+    prioritized: List[str] = []
+    cue_candidates: List[str] = []
+    cues = _audit_mod.NEGATIVE_MIXED_CUES
+
+    for rec in all_labeled:
+        rid = str(rec["review_id"])
+        if rid in excluded or str(rec.get("model_name") or "").endswith("+think"):
+            continue
+        lbls = rec["labels"]
+        pred = preds_by_id.get(rid)
+        if pred and any(lbls[a] != pred[a] for a in ASPECTS):
+            disagreements.append(rid)
+            continue
+        if rec.get("selection_source") == "prioritized" or float(rec.get("priority_score") or 0.0) > 1.0:
+            prioritized.append(rid)
+            continue
+        if any(c in rec.get("text", "") for c in cues) and not any(
+            lbls[a] in ("negative", "mixed") for a in ASPECTS
+        ):
+            cue_candidates.append(rid)
+
+    ordered: List[str] = []
+    seen: set[str] = set()
+    for rid in disagreements + prioritized + cue_candidates:
+        if rid not in seen:
+            seen.add(rid)
+            ordered.append(rid)
+        if len(ordered) >= limit:
+            break
+
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as f:
+        for rid in ordered:
+            f.write(f"{rid}\n")
+    print(
+        f"[RelabelCandidates] Exported {len(ordered)} review_ids "
+        f"(disagree={len(disagreements)}, prioritized={len(prioritized)}, cues={len(cue_candidates)}) -> {output_path}"
+    )
+    return len(ordered)
 
 
 def compute_think_agreement(
@@ -45,14 +127,28 @@ def compute_think_agreement(
     think_records: List[Dict[str, Any]],
 ) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Compute per-aspect agreement, Cohen's kappa (null on NaN), and disagreement rows."""
-    paired = [r for r in think_records if str(r["review_id"]) in baseline_by_id]
+    resolved_base: Dict[str, Dict[str, Any]] = {}
+    paired: List[Dict[str, Any]] = []
+    for r in think_records:
+        rid = str(r["review_id"])
+        if rid in baseline_by_id:
+            resolved_base[rid] = baseline_by_id[rid]
+            paired.append(r)
+        elif isinstance(r.get("baseline_labels"), dict):
+            resolved_base[rid] = {
+                "labels": r["baseline_labels"],
+                "restaurant_name": r.get("restaurant_name", ""),
+                "text": r.get("text", ""),
+            }
+            paired.append(r)
+
     per_aspect: Dict[str, Any] = {}
     exact_matches = 0
     disagreements: List[Dict[str, Any]] = []
 
     for r in paired:
         rid = str(r["review_id"])
-        base = baseline_by_id[rid]
+        base = resolved_base[rid]
         diffs = [a for a in ASPECTS if base["labels"][a] != r["labels"][a]]
         if not diffs:
             exact_matches += 1
@@ -70,7 +166,7 @@ def compute_think_agreement(
             disagreements.append(row)
 
     for a in ASPECTS:
-        y1 = [baseline_by_id[str(r["review_id"])]["labels"][a] for r in paired]
+        y1 = [resolved_base[str(r["review_id"])]["labels"][a] for r in paired]
         y2 = [r["labels"][a] for r in paired]
         agree = round(sum(1 for x, y in zip(y1, y2) if x == y) / len(paired), 4) if paired else 0.0
         dis_cnt = sum(1 for x, y in zip(y1, y2) if x != y)
@@ -109,17 +205,30 @@ def main() -> None:
 
     conn = get_connection(args.db)
     try:
+        if args.export_relabel_candidates:
+            export_relabel_candidates(
+                conn,
+                args.export_relabel_candidates,
+                split_ids_path=args.split_ids,
+                exclude_split=args.exclude_split,
+                limit=args.candidate_limit,
+            )
+            return
         all_labeled = get_labeled_reviews(conn, include_stale=False)
     finally:
         conn.close()
 
-    baseline_by_id = {str(r["review_id"]): r for r in all_labeled}
+    # 이미 +think로 덮어쓴 행은 비교 기준(baseline)에서 제외해 think=False vs think=True 비교를 유지합니다.
+    non_think_labeled = [
+        r for r in all_labeled if not str(r.get("model_name") or "").endswith("+think")
+    ]
+    baseline_by_id = {str(r["review_id"]): r for r in non_think_labeled}
     if args.split != "all" and os.path.exists(args.split_ids):
         split_data = load_json(args.split_ids)
         target_order = [str(x) for x in split_data.get(args.split, []) if str(x) in baseline_by_id]
         targets = [baseline_by_id[rid] for rid in target_order]
     else:
-        targets = list(all_labeled)
+        targets = list(non_think_labeled)
 
     if args.limit is not None and args.limit > 0:
         targets = targets[: args.limit]
@@ -158,6 +267,8 @@ def main() -> None:
                         "restaurant_name": rec.get("restaurant_name", ""),
                         "text": rec["text"],
                         "labels": labels,
+                        "baseline_model": rec.get("model_name", ""),
+                        "baseline_labels": rec["labels"],
                         "model": f"{active_model}+think",
                         "think": True,
                         "thinking_len": thinking_len,

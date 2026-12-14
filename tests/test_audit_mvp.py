@@ -281,6 +281,22 @@ class TestAuditMvp(unittest.TestCase):
         self.assertIn("r1", cands)
         self.assertNotIn("r2", cands)
 
+        # Verify real-DB get_labeled_reviews() returns 'model' key and +think rows are excluded
+        from absa_db import get_labeled_reviews
+        conn = get_connection(self.db_path)
+        try:
+            conn.execute("UPDATE review_labels SET model_name = 'gemma4:12b-it-qat+think' WHERE review_id = 'r1'")
+            conn.commit()
+            db_rows = get_labeled_reviews(conn, include_stale=False)
+            non_think = [r for r in db_rows if not str(r.get("model") or "").endswith("+think")]
+            self.assertEqual([r["review_id"] for r in non_think], ["r2"])
+            cnt_after = m08.export_relabel_candidates(
+                conn, cand_path, split_ids_path=split_path, exclude_split="test", limit=10
+            )
+            self.assertEqual(cnt_after, 0)
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

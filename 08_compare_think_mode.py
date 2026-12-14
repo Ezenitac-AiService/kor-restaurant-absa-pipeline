@@ -87,7 +87,7 @@ def export_relabel_candidates(
 
     for rec in all_labeled:
         rid = str(rec["review_id"])
-        if rid in excluded or str(rec.get("model_name") or "").endswith("+think"):
+        if rid in excluded or str(rec.get("model") or "").endswith("+think"):
             continue
         lbls = rec["labels"]
         pred = preds_by_id.get(rid)
@@ -220,7 +220,7 @@ def main() -> None:
 
     # 이미 +think로 덮어쓴 행은 비교 기준(baseline)에서 제외해 think=False vs think=True 비교를 유지합니다.
     non_think_labeled = [
-        r for r in all_labeled if not str(r.get("model_name") or "").endswith("+think")
+        r for r in all_labeled if not str(r.get("model") or "").endswith("+think")
     ]
     baseline_by_id = {str(r["review_id"]): r for r in non_think_labeled}
     if args.split != "all" and os.path.exists(args.split_ids):
@@ -267,7 +267,7 @@ def main() -> None:
                         "restaurant_name": rec.get("restaurant_name", ""),
                         "text": rec["text"],
                         "labels": labels,
-                        "baseline_model": rec.get("model_name", ""),
+                        "baseline_model": rec.get("model", ""),
                         "baseline_labels": rec["labels"],
                         "model": f"{active_model}+think",
                         "think": True,

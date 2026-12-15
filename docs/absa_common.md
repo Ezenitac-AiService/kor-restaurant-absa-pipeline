@@ -4,7 +4,7 @@
 
 ## 1. 이 모듈은 왜 필요할까? (배경과 역할)
 여러 파이프라인 스크립트(`00`~`07`)가 각자 따로 속성 이름(`taste`, `portion`...)이나 라벨 이름(`positive`, `negative`...)을 정의하면 오타 하나만으로 학습과 추론이 어긋납니다.
-`absa_common.py`는 프로젝트 전체가 공유하는 **단일 기준(공통 상수 · 개인정보 마스킹 · 데이터 분할 · PyTorch 모델 정의)**을 한곳에 모아둔 핵심 기반 파일입니다.
+`absa_common.py`는 프로젝트 전체가 공유하는 **단일 기준**(공통 상수 · 개인정보 마스킹 · 데이터 분할 · PyTorch 모델 정의)을 한곳에 모아둔 핵심 기반 파일입니다.
 
 - **선수 개념**: Python 딕셔너리/리스트, 정규표현식 기초, PyTorch `Dataset` 및 `nn.Module` 기본 구조
 
@@ -67,7 +67,7 @@ classDiagram
    - `ASPECTS`, `LABELS`, `LABEL2ID`를 먼저 고정해 모든 스크립트가 같은 숫자 매핑(`0~3`)을 쓰도록 합니다.
    - `set_seed(42)`로 실험 재현성을 확보하고, `mask_pii()`로 원문 저장 전 개인정보를 가립니다.
 2. **2단계: 테스트셋 대표성 편향 방지 & 희소 클래스 층화 분할**
-   - 단순 `train_test_split()`을 쓰면 합성 리뷰나 불만 단서로 우선선별된 리뷰(`prioritized`)가 검증/테스트셋에 섞여 **대표성 편향(Representativeness Bias)**을 일으킵니다.
+   - 단순 `train_test_split()`을 쓰면 합성 리뷰나 불만 단서로 우선선별된 리뷰(`prioritized`)가 검증/테스트셋에 섞여 **대표성 편향**(Representativeness Bias)을 일으킵니다.
    - `split_train_val_test_safe()`는 먼저 `unbiased_real`(`random` 실데이터만)과 `train_only`를 분리한 뒤, `unbiased_real`만 희소 `(속성, 라벨)` 키 기반 층화 분할(`min_count >= 4` 병합 및 소규모 비층화 폴백)로 70/15/15로 나눕니다.
    - 만약 `random` 실데이터가 `10건` 미만이면 전체 레코드 폴백으로 전환하면서 `[WARNING]`을 출력해 `prioritized`/`unselected`/합성 데이터가 평가셋에 섞일 수 있음을 알립니다. (또한 반복 배치 시 선행 우선선별에 의한 잔여 풀 편향 한계가 있으므로 대규모 평가 시 초기 평가셋 사전 고정을 권장합니다.)
 3. **3단계: Multi-Head 모델 얹기**

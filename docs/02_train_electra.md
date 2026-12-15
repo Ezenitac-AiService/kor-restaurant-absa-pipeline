@@ -57,9 +57,9 @@ flowchart LR
 2. **2단계: 6-Head 손실 합산 학습**
    - 매 배치마다 6개 속성의 `CrossEntropyLoss`를 각각 구해 평균(`loss = sum(...) / 6`)내어 역전파합니다.
    - RTX 3060(Ampere, Compute Capability 8.6)에서는 `torch.bfloat16` AMP로 속도와 메모리를 절약합니다.
-3. **3단계: 최적 체크포인트 저장 및 Balanced Accuracy·Macro-F1 평가**
-   - `outputs/model/best_electra_absa.pt`와 `model_config.json`, `split_ids.json`, `eval_report.json`을 저장하고, **Macro-F1**과 **Balanced Accuracy**(클래스별 재현율 평균)를 함께 출력합니다.
-   - 최신 실행(홀드아웃 `323건`)에서 **4클래스 `Macro-F1` `0.6197`**, <strong>`Balanced Accuracy` `76.19%`</strong>가 관찰되었으며, 희소 슬롯(`n<10`)의 `0.0000` F1 한계와 개선 로드맵은 [README 평가 요약](../README.md#3-mvp-실증-및-9대-관점-감사-성과) 및 [8단계 추론 비교 문서](08_compare_think_mode.md)를 참고하세요.
+3. **3단계: 최적 체크포인트 저장 및 `Macro-F1`·`MCC`·`Balanced Accuracy` 평가**
+   - `outputs/model/best_electra_absa.pt`와 `model_config.json`, `split_ids.json`, `eval_report.json`을 저장하고, **Macro-F1**, **다중 클래스 MCC**, **Balanced Accuracy**(클래스별 재현율 평균)를 함께 출력합니다.
+   - 최신 실행(고정 홀드아웃 `323건`, `--frozen-splits --class-weights`)에서 **4클래스 `Macro-F1` `0.5363`** (등장 클래스 상한 `0.6283`), <strong>`Balanced Accuracy` `68.52%`</strong>, **Mean `MCC` `0.8322`**(다수 클래스 지배 지표, `Accuracy` `95.77%`, `ECE` `0.0379`)가 관찰되었으며, 희소 슬롯(`n<10`) 한계와 `--class-weights` 미사용 대비 트레이드오프는 [README 평가 요약](../README.md#3-mvp-실증-및-9대-관점-감사-성과) 및 [8단계 추론 비교 문서](08_compare_think_mode.md)를 참고하세요.
 
 ---
 

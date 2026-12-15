@@ -1,10 +1,4 @@
 """Shared constants, hardware/seed utilities, I/O, dataset, and multi-head ELECTRA model."""
-# ============================================================================
-# [공통 모듈] absa_common.py
-# - 역할: 6개 음식점 속성(맛·양·가격·청결·분위기·친절)과 4개 감성 클래스 상수,
-#         개인정보(전화번호/이메일) 마스킹, 누수 방지 데이터 분할,
-#         PyTorch Dataset 및 6-Head KcELECTRA 분류기 모델을 제공합니다.
-# ============================================================================
 
 import json
 import math
@@ -25,6 +19,7 @@ from sklearn.metrics import (
     balanced_accuracy_score,
     classification_report,
     f1_score,
+    matthews_corrcoef,
 )
 from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, Dataset
@@ -34,14 +29,11 @@ PHONE_RE = re.compile(r"(?:0\d{1,2}[-.\s]?\d{3,4}[-.\s]?\d{4}|\b1[568]\d{2}[-.\s
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
-# [보안/개인정보] 한국어 전화번호(010 등)와 이메일 주소를 [PHONE], [EMAIL]로 마스킹합니다.
 def mask_pii(text: str) -> str:
     """Mask Korean phone numbers and email addresses in text."""
     if not text:
         return ""
-    # 전화번호를 '[PHONE]' 문자열로 가려 개인정보 노출을 막습니다.
     masked = PHONE_RE.sub("[PHONE]", text)
-    # 이메일 주소를 '[EMAIL]' 문자열로 가립니다.
     masked = EMAIL_RE.sub("[EMAIL]", masked)
     return masked
 
@@ -56,27 +48,22 @@ ASPECT_KR = {
 }
 
 LABELS = ["not_mentioned", "positive", "negative", "mixed"]
-# 문자열 라벨을 PyTorch 모델이 학습할 숫자 ID(0~3)로 변환하는 사전
 LABEL2ID = {label: idx for idx, label in enumerate(LABELS)}
-# 모델이 예측한 숫자 ID(0~3)를 다시 사람이 읽을 수 있는 문자열로 변환하는 사전
 ID2LABEL = {idx: label for idx, label in enumerate(LABELS)}
 
 DEFAULT_ELECTRA_MODEL = "beomi/KcELECTRA-base-v2022"
 DEFAULT_MAX_LEN = 128
 
 
-# [재현성] Python, NumPy, PyTorch의 난수 시드를 고정해 실험 결과를 재현 가능하게 합니다.
 def set_seed(seed: int = 42) -> None:
     """Set deterministic random seeds across Python, NumPy, and PyTorch."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    # GPU가 사용 가능하면 모든 CUDA 장치의 난수 시드도 함께 고정합니다.
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
 
-# [하드웨어] CUDA GPU(예: RTX 3060)가 있으면 사용하고, 없으면 CPU로 폴백합니다.
 def get_compute_device() -> torch.device:
     """Return CUDA device if available and log hardware info, otherwise fall back to CPU."""
     if torch.cuda.is_available():
@@ -93,16 +80,16 @@ def get_compute_device() -> torch.device:
     return torch.device("cpu")
 
 
-# [정밀도 판정] Ampere(SM 8.0, 예: RTX 3060) 이상 GPU에서만 네이티브 bfloat16을 활성화합니다.
 def supports_native_bf16(device: torch.device) -> bool:
-    """Return True only on CUDA devices with native Ampere+ (SM >= 8.0) bfloat16 support."""
+    """Return True only on Ampere+ GPUs (Compute Capability >= 8.0) with native bf16 support."""
     if device.type != "cuda":
         return False
     major, _ = torch.cuda.get_device_capability(device)
-    return major >= 8 and torch.cuda.is_bf16_supported()
+    if major < 8:
+        return False
+    return bool(torch.cuda.is_bf16_supported())
 
 
-# [입력 로더] CSV 또는 JSONL 리뷰 파일을 읽어 빈 본문과 중복을 제거해 반환합니다.
 def load_reviews(
     filepath: str,
     text_col: str = "text",
@@ -162,7 +149,6 @@ def load_reviews(
     return records
 
 
-# [PyTorch Dataset] 리뷰 문장을 KcELECTRA 토큰 ID와 6개 속성 정답 텐서로 변환합니다.
 class LabeledABSADataset(Dataset):
     """PyTorch Dataset holding tokenized reviews and 6-aspect integer labels."""
 
@@ -201,7 +187,6 @@ class LabeledABSADataset(Dataset):
         }
 
 
-# [라벨 로더] 6속성 x 4클래스 스키마가 유효한 JSONL 레코드만 필터링해 불러옵니다.
 def load_labeled_jsonl(filepath: str, min_records: int = 10) -> List[Dict[str, Any]]:
     """Load and deduplicate Stage 1 labeled JSONL records."""
     if not os.path.exists(filepath):
@@ -288,7 +273,6 @@ def _safe_stratified_split(
     return train_test_split(items, test_size=test_size, random_state=seed)
 
 
-# [대표성 편향 방지 & 층화 분할] 합성(is_synthetic) 및 우선선별 샘플은 오직 Train에만 넣고 Val/Test는 순수 무작위 실데이터를 희소 클래스 층화 분할합니다.
 def split_train_val_test_safe(
     records: List[Dict[str, Any]],
     seed: int = 42,
@@ -300,7 +284,6 @@ def split_train_val_test_safe(
     training split to prevent test-set representativeness bias.
     Uses rare-class-preserving stratification on ``unbiased_real`` with safe fallback.
     """
-    # 1) 합성 데이터(is_synthetic)와 비무작위 데이터(prioritized/unselected)는 검증/테스트셋에서 제외합니다.
     unbiased_real = [
         r
         for r in records
@@ -315,13 +298,11 @@ def split_train_val_test_safe(
     ]
 
     if len(unbiased_real) >= 10:
-        # 2) 순수 실데이터를 희소 클래스 보존형 층화 키로 70% 학습(train) / 30% 임시(val+test)로 나눕니다.
         strat_keys = _build_rare_stratify_keys(unbiased_real)
         paired = list(zip(unbiased_real, strat_keys))
         train_pairs, temp_pairs = _safe_stratified_split(paired, strat_keys, 0.3, seed)
         temp_recs_raw = [p[0] for p in temp_pairs]
         temp_keys = [p[1] for p in temp_pairs]
-        # 3) 임시 30%를 절반씩 나누어 최종 Val 15% / Test 15%를 만듭니다.
         val_recs, test_recs = _safe_stratified_split(temp_recs_raw, temp_keys, 0.5, seed)
         train_base = [p[0] for p in train_pairs]
     else:
@@ -344,7 +325,6 @@ def split_train_val_test_safe(
     return train_recs, val_recs, test_recs
 
 
-# [불균형 보정] 속성별 클래스 빈도의 역수로 가중치를 계산하되 폭주를 막기 위해 max_weight(5.0)로 제한합니다.
 def compute_aspect_class_weights(
     records: List[Dict[str, Any]],
     max_weight: float = 5.0,
@@ -370,7 +350,6 @@ def compute_aspect_class_weights(
     return weights
 
 
-# [핵심 모델] 1개의 KcELECTRA 인코더 위에 6개 속성별 독립 분류 헤드(Linear)를 얹은 Multi-Head 구조입니다.
 class MultiHeadElectraClassifier(nn.Module):
     """Single-pass multi-head 4-class classifier over a shared Korean ELECTRA encoder."""
 
@@ -398,7 +377,20 @@ class MultiHeadElectraClassifier(nn.Module):
         return {aspect: head(cls_repr) for aspect, head in self.heads.items()}
 
 
-# [평가] 검증/테스트셋에서 속성별 정확도, Macro-F1, 손실값을 계산합니다.
+def safe_matthews_corrcoef(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    """Compute multi-class MCC with RuntimeWarning suppression and 0.0 zero-variance fallback."""
+    yt = np.asarray(y_true)
+    yp = np.asarray(y_pred)
+    if yt.size == 0:
+        return 0.0
+    if len(np.unique(yt)) == 1 and np.array_equal(yt, yp):
+        return 1.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        val = float(matthews_corrcoef(yt, yp))
+    return 0.0 if math.isnan(val) else val
+
+
 def evaluate_model(
     model: MultiHeadElectraClassifier,
     loader: DataLoader,
@@ -442,6 +434,7 @@ def evaluate_model(
     f1_list = []
     acc_list = []
     bal_acc_list = []
+    mcc_list = []
 
     y_true_np = {a: np.array(y_true[a]) for a in ASPECTS}
     y_pred_np = {a: np.array(y_pred[a]) for a in ASPECTS}
@@ -460,6 +453,7 @@ def evaluate_model(
                 zero_division=0,
             )
         )
+        mcc = safe_matthews_corrcoef(y_true_np[a], y_pred_np[a])
         report = classification_report(
             y_true_np[a],
             y_pred_np[a],
@@ -468,23 +462,35 @@ def evaluate_model(
             output_dict=True,
             zero_division=0,
         )
+        per_class = {
+            cls_name: {
+                "precision": float(report[cls_name]["precision"]),
+                "recall": float(report[cls_name]["recall"]),
+                "f1": float(report[cls_name]["f1-score"]),
+                "support": int(report[cls_name]["support"]),
+            }
+            for cls_name in LABELS
+        }
         metrics["aspects"][a] = {
             "accuracy": acc,
             "balanced_accuracy": bal_acc,
             "macro_f1": macro_f1,
+            "mcc": mcc,
+            "per_class": per_class,
             "classification_report": report,
         }
         f1_list.append(macro_f1)
         acc_list.append(acc)
         bal_acc_list.append(bal_acc)
+        mcc_list.append(mcc)
 
     metrics["mean_accuracy"] = float(np.mean(acc_list))
     metrics["mean_balanced_accuracy"] = float(np.mean(bal_acc_list))
     metrics["mean_macro_f1"] = float(np.mean(f1_list))
+    metrics["mean_mcc"] = float(np.mean(mcc_list))
     return avg_loss, metrics, y_true_np, y_pred_np
 
 
-# [유틸] 딕셔너리 데이터를 UTF-8 JSON 파일로 저장합니다 (인자 순서: path, data).
 def save_json(path: str, data: Any) -> None:
     """Write JSON data to disk with UTF-8 encoding."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -492,7 +498,6 @@ def save_json(path: str, data: Any) -> None:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-# [유틸] UTF-8 JSON 파일을 읽어 파이썬 객체로 반환합니다.
 def load_json(path: str) -> Any:
     """Read UTF-8 JSON data from disk."""
     with open(path, "r", encoding="utf-8") as f:

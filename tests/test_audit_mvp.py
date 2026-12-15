@@ -297,6 +297,94 @@ class TestAuditMvp(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_safe_mcc_and_public_md_export(self) -> None:
+        import warnings
+        import numpy as np
+        from absa_common import safe_matthews_corrcoef
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self.assertEqual(safe_matthews_corrcoef(np.array([0, 0, 0]), np.array([0, 0, 0])), 1.0)
+            self.assertEqual(safe_matthews_corrcoef(np.array([0, 1, 0]), np.array([0, 0, 0])), 0.0)
+            self.assertEqual(safe_matthews_corrcoef(np.array([]), np.array([])), 0.0)
+            runtime_warns = [w for w in caught if issubclass(w.category, RuntimeWarning)]
+            self.assertEqual(len(runtime_warns), 0)
+
+        dummy_report = {
+            "generated_at": "2026-12-15T00:00:00+00:00",
+            "db_path": "/internal/secret/absa.db",
+            "run_metadata": {
+                "checkpoint_hash": "abc123",
+                "split_sizes": {"train": 100, "val": 10, "test": 10},
+                "prio_yield_mode": "ok",
+                "readiness_tier": "pilot-ready",
+            },
+            "dimensions": {
+                "consistency": {"passed": True, "schema_version": 2, "fk_violations": 0, "summary_mismatches": 0},
+                "contradiction": {"teacher_student_disagreements": 1, "compared_reviews": 10, "disagreement_rate": 0.1, "cue_contradictions": 0},
+                "error": {"orphan_reviews": 0, "empty_texts": 0, "short_texts_lt10": 0, "unmasked_pii_reviews": 0, "unmasked_pii_replies": 0},
+                "conflict": {"synthetic_in_db": 0, "duplicate_ids": 0, "stale_hash_mismatches": 0, "split_overlap": 0},
+                "performance": {"skipped": True},
+                "freshness": {"data_freshness": {"labeled_stale": 0, "labeled_fresh": 10}, "runtime_versions": {"python": "3.12", "torch": "2.15"}},
+                "value": {"restaurants_with_negative_or_mixed": 2, "restaurants_analyzed": 5, "actionable_restaurant_ratio": 0.4},
+                "efficiency": {"db_size_mb": 1.2, "reviews_per_restaurant": 20.0, "llm_sec_per_review": 15.0, "electra_reviews_per_sec": 100.0, "speedup_factor": 1500.0},
+                "learning_difficulty": {"ml_difficulty": {"slots_lt_30": 1, "slots_lt_100": 2}, "code_complexity": {"total_loc": 100, "total_scripts": 5}, "curriculum_tradeoff_matrix": []},
+            },
+        }
+        pub_md = os.path.join(self.tmp.name, "public_audit.md")
+        _, md_path = audit_mvp.write_audit_reports(dummy_report, self.out_dir, public_md_path=pub_md)
+        with open(md_path, "r", encoding="utf-8") as f:
+            internal_txt = f.read()
+        with open(pub_md, "r", encoding="utf-8") as f:
+            public_txt = f.read()
+        self.assertIn("/internal/secret/absa.db", internal_txt)
+        self.assertNotIn("/internal/secret/absa.db", public_txt)
+        self.assertIn("data/absa.db", public_txt)
+
+    def test_05_near_duplicate_and_cli_flags(self) -> None:
+        import importlib
+        import sys
+        import unittest.mock as mock
+
+        m02 = importlib.import_module("02_train_electra")
+        m05 = importlib.import_module("05_prioritize_and_augment")
+        with mock.patch.object(sys, "argv", ["02_train_electra.py", "--frozen-splits", "s.json"]):
+            self.assertEqual(m02.parse_args().frozen_splits, "s.json")
+        with mock.patch.object(sys, "argv", ["05_prioritize_and_augment.py", "--frozen-splits", "s.json"]):
+            args05 = m05.parse_args()
+            self.assertEqual(args05.frozen_splits, "s.json")
+            self.assertEqual(args05.synthetic_ratio_cap, 3.0)
+            self.assertEqual(args05.zero_slot_cap, 18)
+        ref_ng = [m05._char_ngrams(m05._normalize_text("음식이 너무 짜고 불친절해서 실망했어요"))]
+        self.assertTrue(
+            m05._is_near_duplicate(
+                m05._normalize_text("음식이 너무 짜고 불친절해서 실망했습니다"),
+                ref_ng,
+                threshold=0.70,
+            )
+        )
+
+    def test_llm_latency_filter_and_value_050_ref(self) -> None:
+        conn = get_connection(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE review_labels SET label_source='ollama', model_name='gemma4:12b-it-qat', labeled_at='2026-12-15T00:00:00+00:00' WHERE review_id='r1'"
+            )
+            conn.execute(
+                "UPDATE review_labels SET label_source='ollama', model_name='gemma4:12b-it-qat', labeled_at='2026-12-15T00:00:02+00:00' WHERE review_id='r2'"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        ro = audit_mvp.get_readonly_connection(self.db_path)
+        try:
+            sec = audit_mvp._estimate_llm_sec_per_review(ro)
+            self.assertEqual(sec, 2.0)
+            val = audit_mvp.audit_value(ro)
+            self.assertIn("confident_neg_mix_restaurants_050", val)
+        finally:
+            ro.close()
+
 
 if __name__ == "__main__":
     unittest.main()

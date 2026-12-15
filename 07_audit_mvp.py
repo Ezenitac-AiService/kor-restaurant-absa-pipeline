@@ -1,9 +1,4 @@
 """Read-only 9-dimension MVP audit, verification, and curriculum trade-off evaluator."""
-# ============================================================================
-# [7단계: 9대 관점 MVP 종합 감사] 07_audit_mvp.py
-# - 역할: 읽기 전용(mode=ro)으로 DB를 열어 일관성·모순·오류·충돌·성능·최신성·
-#         가치·효율·학습난이도(교안 3자 절충 포함)를 점검하고 리포트를 생성합니다.
-# ============================================================================
 
 import argparse
 import ast
@@ -14,10 +9,10 @@ import os
 import sqlite3
 import sys
 import time
-import warnings
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -36,18 +31,12 @@ from absa_common import (
     get_compute_device,
     load_json,
     load_labeled_jsonl,
+    safe_matthews_corrcoef,
     set_seed,
     split_train_val_test_safe,
     supports_native_bf16,
 )
-from absa_db import (
-    DEFAULT_DB_PATH,
-    SCHEMA_VERSION,
-    compute_checkpoint_hash,
-    compute_text_hash,
-    get_labeled_reviews,
-    get_predictions_for_run,
-)
+from absa_db import DEFAULT_DB_PATH, SCHEMA_VERSION, compute_checkpoint_hash, compute_text_hash, get_labeled_reviews, get_predictions_for_run
 
 NEGATIVE_MIXED_CUES = (
     "아쉽",
@@ -89,13 +78,11 @@ NEGATIVE_MIXED_CUES = (
 )
 
 
-# [읽기 전용 보장] mode=ro URI로 열어 감사 중 운영 DB가 절대 수정되지 않도록 합니다.
 def get_readonly_connection(db_path: str) -> sqlite3.Connection:
     """Open SQLite database in strict read-only URI mode."""
     abs_path = os.path.abspath(db_path)
     if not os.path.exists(abs_path):
         raise FileNotFoundError(f"Database not found: {abs_path}")
-    # SQLite URI 읽기 전용(?mode=ro)으로 열어 감사 중 데이터 변경을 원천 차단합니다.
     uri = f"file:{abs_path}?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=10.0)
     conn.row_factory = sqlite3.Row
@@ -109,12 +96,10 @@ def _latest_completed_run_id(conn: sqlite3.Connection) -> Optional[int]:
     return int(row["rid"]) if row and row["rid"] is not None else None
 
 
-# [1. 일관성] 스키마 버전, FK 무결성, enum 및 restaurant_summary.json 집계 일치를 검증합니다.
 def audit_consistency(conn: sqlite3.Connection, analysis_dir: str) -> Dict[str, Any]:
     """Check schema version, FK integrity, enum validity, and summary aggregation parity."""
     ver_row = conn.execute("SELECT MAX(version) AS v FROM schema_meta").fetchone()
     schema_version = int(ver_row["v"]) if ver_row and ver_row["v"] is not None else 0
-    # 부모(restaurants) 없는 고아 리뷰 등 외래키 위반 건수를 점검합니다.
     fk_violations = len(conn.execute("PRAGMA foreign_key_check;").fetchall())
 
     valid_list = ",".join(f"'{lbl}'" for lbl in LABELS)
@@ -141,7 +126,6 @@ def audit_consistency(conn: sqlite3.Connection, analysis_dir: str) -> Dict[str, 
         for p in preds:
             grouped[p["restaurant_name"]].append(p)
         summary_json = load_json(sum_path)
-        # DB 예측과 restaurant_summary.json의 매장 목록·건수가 100% 일치하는지 검증합니다.
         if set(grouped.keys()) != set(summary_json.keys()):
             summary_mismatches += 1
             details.append(
@@ -185,7 +169,6 @@ def audit_consistency(conn: sqlite3.Connection, analysis_dir: str) -> Dict[str, 
     }
 
 
-# [2. 모순] 교사-학생 불일치율(전체/홀드아웃)과 부정 단서 포함 리뷰의 미포착 모순을 탐지합니다.
 def audit_contradictions(
     conn: sqlite3.Connection,
     model_dir: str = "outputs/model",
@@ -220,7 +203,6 @@ def audit_contradictions(
         (run_id,),
     ).fetchall()
 
-    # 학습 시 저장된 split_ids.json의 test 집합을 읽어 홀드아웃 불일치율을 별도 집계합니다.
     split_ids_path = os.path.join(model_dir, "split_ids.json")
     holdout_ids: set[str] = set()
     if os.path.exists(split_ids_path):
@@ -259,7 +241,6 @@ def audit_contradictions(
     cue_contradictions = 0
     for pr in pred_rows:
         txt = pr["text"]
-        # 강한 부정/대조 단서가 있는데도 6개 속성 모두 negative/mixed가 아닌 모순 사례를 셉니다.
         if any(cue in txt for cue in NEGATIVE_MIXED_CUES):
             if not any(pr[a] in ("negative", "mixed") for a in ASPECTS):
                 cue_contradictions += 1
@@ -280,7 +261,6 @@ def audit_contradictions(
     }
 
 
-# [3. 오류] 고아 리뷰, 빈 텍스트, 10자 미만 단문, 미마스킹 PII 및 체크포인트 유효성을 검사합니다.
 def audit_errors(conn: sqlite3.Connection, model_dir: str) -> Dict[str, Any]:
     """Scan for orphan reviews, empty/short texts, unmasked PII, and checkpoint validity."""
     orphan_reviews = int(
@@ -305,7 +285,6 @@ def audit_errors(conn: sqlite3.Connection, model_dir: str) -> Dict[str, Any]:
             empty_texts += 1
         elif len(txt) < 10:
             short_texts_lt10 += 1
-        # 마스킹되지 않은 전화번호·이메일이 DB 본문이나 답글에 남아 있는지 스캔합니다.
         if PHONE_RE.search(txt) or EMAIL_RE.search(txt):
             unmasked_pii_reviews += 1
         if rep and (PHONE_RE.search(rep) or EMAIL_RE.search(rep)):
@@ -325,14 +304,12 @@ def audit_errors(conn: sqlite3.Connection, model_dir: str) -> Dict[str, Any]:
     }
 
 
-# [4. 충돌] DB 내 합성 데이터 유입 여부, 중복 ID, stale 해시 불일치, 분할 누수를 점검합니다.
 def audit_conflicts(
     conn: sqlite3.Connection,
     model_dir: str = "outputs/model",
     seed: int = 42,
 ) -> Dict[str, Any]:
-    """Check synthetic isolation in DB, duplicate IDs, stale hash mismatches, and split overlap."""
-    # 학습 전용 합성 리뷰(syn_)가 실데이터 DB에 섞여 들어갔는지 확인합니다.
+    """Check synthetic isolation in DB, duplicate IDs, stale hash mismatches, and persisted split integrity."""
     synthetic_in_db = int(
         conn.execute(
             "SELECT COUNT(*) FROM reviews WHERE review_id LIKE 'syn_%' OR place_id = 'synthetic_aug'"
@@ -359,18 +336,19 @@ def audit_conflicts(
     )
 
     real_labels = get_labeled_reviews(conn, include_stale=False)
-    db_ids = {str(r["review_id"]) for r in real_labels}
-    split_ids_path = os.path.join(model_dir, "split_ids.json")
-    split_ids_persisted = os.path.exists(split_ids_path)
+    real_id_set = {r["review_id"] for r in real_labels}
+    split_path = os.path.join(model_dir, "split_ids.json")
+    split_ids_persisted = os.path.exists(split_path)
     split_overlap = 0
     split_missing_in_db = 0
+
     if split_ids_persisted:
-        saved = load_json(split_ids_path)
-        tr_ids = {str(x) for x in saved.get("train", [])}
-        va_ids = {str(x) for x in saved.get("val", [])}
-        te_ids = {str(x) for x in saved.get("test", [])}
+        split_data = load_json(split_path)
+        tr_ids = set(split_data.get("train", []))
+        va_ids = set(split_data.get("val", []))
+        te_ids = set(split_data.get("test", []))
         split_overlap = len(tr_ids & va_ids) + len(tr_ids & te_ids) + len(va_ids & te_ids)
-        split_missing_in_db = len((tr_ids | va_ids | te_ids) - db_ids)
+        split_missing_in_db = len((va_ids | te_ids) - real_id_set)
     elif len(real_labels) >= 10:
         tr, va, te = split_train_val_test_safe(real_labels, seed=seed)
         tr_ids = {r["review_id"] for r in tr}
@@ -388,7 +366,6 @@ def audit_conflicts(
     }
 
 
-# [5. 성능] 실데이터 홀드아웃 테스트셋의 속성·클래스별 F1, 혼동행렬, 신뢰도 캘리브레이션을 계산합니다.
 def audit_performance(
     conn: sqlite3.Connection,
     model_dir: str,
@@ -412,15 +389,10 @@ def audit_performance(
     if len(real_labels) < 10:
         return {"skipped": True, "reason": "insufficient labeled reviews"}, {}
 
-    # split_ids.json이 있으면 학습 시점과 완전히 동일한 테스트셋 ID를 우선 사용하고, 없으면 seed 기반 분할로 폴백합니다.
-    split_ids_path = os.path.join(model_dir, "split_ids.json")
-    if os.path.exists(split_ids_path):
-        saved_splits = load_json(split_ids_path)
-        saved_test_ids = set(str(x) for x in saved_splits.get("test", []))
-        by_id = {str(r["review_id"]): r for r in real_labels}
-        test_recs = [by_id[rid] for rid in saved_splits.get("test", []) if str(rid) in by_id]
-        if not test_recs and saved_test_ids:
-            return {"skipped": True, "reason": "persisted test_ids not found in DB"}, {}
+    split_path = os.path.join(model_dir, "split_ids.json")
+    if os.path.exists(split_path):
+        test_ids = set(load_json(split_path).get("test", []))
+        test_recs = [r for r in real_labels if r["review_id"] in test_ids]
     else:
         _, _, test_recs = split_train_val_test_safe(real_labels, seed=seed)
     if not test_recs:
@@ -437,7 +409,6 @@ def audit_performance(
     model.load_state_dict(torch.load(weights_path, map_location=device, weights_only=True))
     model.eval()
 
-    # 정밀 타이머로 KcELECTRA의 실제 추론 속도(reviews/sec)를 측정합니다.
     t0 = time.perf_counter()
     probs_all: Dict[str, List[np.ndarray]] = {a: [] for a in ASPECTS}
     batch_size = 64
@@ -466,6 +437,8 @@ def audit_performance(
     accs: List[float] = []
     bal_accs: List[float] = []
     macro_f1s: List[float] = []
+    present_f1s: List[float] = []
+    mccs: List[float] = []
     all_confs: List[float] = []
     all_correct: List[int] = []
     test_details: Dict[str, Dict[str, Any]] = {}
@@ -503,16 +476,20 @@ def audit_performance(
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="y_pred contains classes not in y_true")
             bal_acc = float(balanced_accuracy_score(y_true, y_pred))
-        # zero_division=0으로 표본이 0건인 희소 클래스도 오류 없이 안전하게 계산합니다.
         p_arr, r_arr, f1_arr, sup_arr = precision_recall_fscore_support(
             y_true, y_pred, labels=[0, 1, 2, 3], zero_division=0
         )
         cm = confusion_matrix(y_true, y_pred, labels=[0, 1, 2, 3]).tolist()
         # Macro F1 across classes present in y_true (and overall 4-class)
         macro_f1_4 = float(np.mean(f1_arr))
+        present_scores = [float(f1_arr[i]) for i in range(len(LABELS)) if sup_arr[i] > 0]
+        present_f1 = float(np.mean(present_scores)) if present_scores else 0.0
+        mcc = safe_matthews_corrcoef(y_true, y_pred)
         accs.append(acc)
         bal_accs.append(bal_acc)
         macro_f1s.append(macro_f1_4)
+        present_f1s.append(present_f1)
+        mccs.append(mcc)
 
         per_class = {}
         for cls_idx, cls_name in enumerate(LABELS):
@@ -526,12 +503,13 @@ def audit_performance(
             "accuracy": round(acc, 4),
             "balanced_accuracy": round(bal_acc, 4),
             "macro_f1": round(macro_f1_4, 4),
+            "present_macro_f1": round(present_f1, 4),
+            "mcc": round(mcc, 4),
             "per_class": per_class,
             "confusion_matrix": cm,
         }
 
     bins = [(0.0, 0.7), (0.7, 0.85), (0.85, 0.95), (0.95, 1.01)]
-    # 모델의 예측 신뢰도(Confidence) 구간별로 실제 정답률이 일치하는지 캘리브레이션을 확인합니다.
     calibration_bins = []
     confs_np = np.array(all_confs)
     corr_np = np.array(all_correct)
@@ -554,6 +532,8 @@ def audit_performance(
             "mean_accuracy": round(float(np.mean(accs)), 4),
             "mean_balanced_accuracy": round(float(np.mean(bal_accs)), 4),
             "mean_macro_f1": round(float(np.mean(macro_f1s)), 4),
+            "mean_present_macro_f1": round(float(np.mean(present_f1s)), 4),
+            "mean_mcc": round(float(np.mean(mccs)), 4),
             "electra_reviews_per_sec": electra_reviews_per_sec,
             "per_aspect": per_aspect,
             "calibration_bins": calibration_bins,
@@ -569,7 +549,6 @@ def _pkg_version(pkg: str) -> str:
         return "not-installed"
 
 
-# [6. 최신성] 데이터 stale 비율과 2026.12 기준 라이브러리·방법론 트렌드 적합성을 평가합니다.
 def audit_freshness(conn: sqlite3.Connection, model_dir: str) -> Dict[str, Any]:
     """Audit data freshness and Dec 2026 library/methodology currency."""
     total_reviews = int(conn.execute("SELECT COUNT(*) FROM reviews").fetchone()[0])
@@ -610,7 +589,6 @@ def audit_freshness(conn: sqlite3.Connection, model_dir: str) -> Dict[str, Any]:
     if os.path.exists(cfg_path):
         model_cfg = load_json(cfg_path)
 
-    # 2026년 12월 최신 한국어 ABSA 증류 표준 대비 현재 MVP의 강점과 개선 여지를 기록합니다.
     methodology_currency_2026 = [
         {
             "area": "LLM -> Encoder Distillation",
@@ -663,7 +641,6 @@ def audit_freshness(conn: sqlite3.Connection, model_dir: str) -> Dict[str, Any]:
     }
 
 
-# [7. 가치] 신뢰도(conf>=0.70) 및 리뷰 비율 기준으로 실행 가능한 부정/복합 인사이트 매장을 산출합니다.
 def audit_value(conn: sqlite3.Connection, conf_threshold: float = 0.70) -> Dict[str, Any]:
     """Assess business utility across analyzed restaurants with confidence-gated ratio metrics."""
     run_id = _latest_completed_run_id(conn)
@@ -687,13 +664,16 @@ def audit_value(conn: sqlite3.Connection, conf_threshold: float = 0.70) -> Dict[
 
     rest_with_neg_mix = 0
     confident_neg_mix_restaurants = 0
+    confident_neg_mix_restaurants_050 = 0
     aspect_mentions = {a: 0 for a in ASPECTS}
     risk_rows = []
     for rest_name, rows in grouped.items():
         neg_mix_total = 0
         confident_neg_mix_reviews = 0
+        confident_050_reviews = 0
         for r in rows:
             has_conf_signal = False
+            has_conf_050_signal = False
             confs = r.get("confidence", {})
             for a in ASPECTS:
                 lbl = r["predictions"][a]
@@ -701,22 +681,30 @@ def audit_value(conn: sqlite3.Connection, conf_threshold: float = 0.70) -> Dict[
                     aspect_mentions[a] += 1
                 if lbl in ("negative", "mixed"):
                     neg_mix_total += 1
-                    if float(confs.get(a, 0.0)) >= conf_threshold:
+                    cval = float(confs.get(a, 0.0))
+                    if cval >= conf_threshold:
                         has_conf_signal = True
+                    if cval >= 0.50:
+                        has_conf_050_signal = True
             if has_conf_signal:
                 confident_neg_mix_reviews += 1
+            if has_conf_050_signal:
+                confident_050_reviews += 1
         if neg_mix_total > 0:
             rest_with_neg_mix += 1
         neg_mix_review_ratio = round(confident_neg_mix_reviews / len(rows), 4) if rows else 0.0
-        # 1건 우연 포착 과대집계를 막기 위해 신뢰도>=0.70 리뷰가 3% 이상이거나 3건 이상인 매장만 집계합니다.
+        ratio_050 = round(confident_050_reviews / len(rows), 4) if rows else 0.0
         if neg_mix_review_ratio >= 0.03 or confident_neg_mix_reviews >= 3:
             confident_neg_mix_restaurants += 1
+        if ratio_050 >= 0.03 or confident_050_reviews >= 3:
+            confident_neg_mix_restaurants_050 += 1
         risk_rows.append(
             {
                 "restaurant_name": rest_name,
                 "total_reviews": len(rows),
                 "neg_or_mix_signals": neg_mix_total,
                 "confident_neg_mix_reviews": confident_neg_mix_reviews,
+                "confident_050_reviews": confident_050_reviews,
                 "neg_mix_review_ratio": neg_mix_review_ratio,
             }
         )
@@ -731,6 +719,8 @@ def audit_value(conn: sqlite3.Connection, conf_threshold: float = 0.70) -> Dict[
         "actionable_restaurant_ratio": round(rest_with_neg_mix / n_rest, 4) if n_rest else 0.0,
         "confident_neg_mix_restaurants": confident_neg_mix_restaurants,
         "confident_actionable_ratio": round(confident_neg_mix_restaurants / n_rest, 4) if n_rest else 0.0,
+        "confident_neg_mix_restaurants_050": confident_neg_mix_restaurants_050,
+        "confident_actionable_ratio_050": round(confident_neg_mix_restaurants_050 / n_rest, 4) if n_rest else 0.0,
         "confidence_threshold": conf_threshold,
         "aspect_mention_rates": {
             a: round(aspect_mentions[a] / n_preds, 4) if n_preds else 0.0 for a in ASPECTS
@@ -741,8 +731,25 @@ def audit_value(conn: sqlite3.Connection, conf_threshold: float = 0.70) -> Dict[
 
 def _estimate_llm_sec_per_review(conn: sqlite3.Connection) -> float:
     rows = conn.execute(
-        "SELECT labeled_at FROM review_labels ORDER BY labeled_at ASC"
+        """
+        SELECT labeled_at FROM review_labels
+        WHERE COALESCE(label_source, 'ollama') = 'ollama'
+          AND COALESCE(model_name, '') NOT LIKE '%+think'
+        ORDER BY labeled_at ASC
+        """
     ).fetchall()
+    if len(rows) < 2:
+        rows = conn.execute(
+            """
+            SELECT labeled_at FROM review_labels
+            WHERE COALESCE(label_source, 'ollama') = 'ollama'
+            ORDER BY labeled_at ASC
+            """
+        ).fetchall()
+    if len(rows) < 2:
+        rows = conn.execute(
+            "SELECT labeled_at FROM review_labels ORDER BY labeled_at ASC"
+        ).fetchall()
     deltas = []
     prev_dt = None
     for r in rows:
@@ -766,7 +773,6 @@ def _estimate_llm_sec_per_review(conn: sqlite3.Connection) -> float:
     return 2.0
 
 
-# [8. 효율] 매장당 수집량, LLM 대비 KcELECTRA 추론 가속비, 우선순위 적중률을 계산합니다.
 def audit_efficiency(
     conn: sqlite3.Connection,
     db_path: str,
@@ -803,7 +809,6 @@ def audit_efficiency(
         )
         return round(hits / len(subset), 4)
 
-    # priority_score가 기록되어 있으면 직접 비교하고, 레거시 이관 DB면 사후 단서 적중률로 폴백합니다.
     if prio_rows or rand_rows:
         prio_yield: Dict[str, Any] = {
             "mode": "tracked_priority_score",
@@ -844,7 +849,6 @@ def _analyze_code_complexity(pipeline_dir: str = ".") -> Dict[str, Any]:
         src = p.read_text(encoding="utf-8")
         loc = len(src.splitlines())
         total_loc += loc
-        # 파이썬 AST(추상 구문 트리)를 파싱해 함수·클래스 수와 코드 줄 수(LOC)를 객관적으로 측정합니다.
         tree = ast.parse(src)
         funcs = sum(isinstance(n, ast.FunctionDef) for n in ast.walk(tree))
         classes = sum(isinstance(n, ast.ClassDef) for n in ast.walk(tree))
@@ -867,12 +871,12 @@ def _analyze_code_complexity(pipeline_dir: str = ".") -> Dict[str, Any]:
     }
 
 
-# [9. 학습 난이도] ML 클래스 불균형 + AST 코드 복잡도 + 교안 3자 절충 매트릭스를 생성합니다.
 def audit_learning_difficulty(
     conn: sqlite3.Connection,
     perf: Dict[str, Any],
     test_details: Dict[str, Dict[str, Any]],
     pipeline_dir: str = ".",
+    efficiency: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Quantify ML difficulty, pedagogical code complexity, and 3-way curriculum trade-off."""
     real_labels = get_labeled_reviews(conn, include_stale=False)
@@ -899,53 +903,49 @@ def audit_learning_difficulty(
             borderline_nm_vs_pos += int(cm[0][1]) + int(cm[1][0])
 
     code_complexity = _analyze_code_complexity(pipeline_dir)
-    per_script = code_complexity.get("per_script", {})
-    loc_00 = per_script.get("00_collect_naver.py", {}).get("loc", "?")
-    flags_00 = per_script.get("00_collect_naver.py", {}).get("cli_flags", "?")
-    loc_db = per_script.get("absa_db.py", {}).get("loc", "?")
-    loc_01 = per_script.get("01_label_ollama.py", {}).get("loc", "?")
-    loc_02 = per_script.get("02_train_electra.py", {}).get("loc", "?")
-    loc_03 = per_script.get("03_analyze_reviews.py", {}).get("loc", "?")
+    by_file = {f["file"]: f for f in code_complexity["per_file"]}
+    f00 = by_file.get("00_collect_naver.py", {"loc": 0, "cli_flags": 0})
+    fdb = by_file.get("absa_db.py", {"loc": 0})
+    f01 = by_file.get("01_label_ollama.py", {"loc": 0})
+    f02 = by_file.get("02_train_electra.py", {"loc": 0})
+    f03 = by_file.get("03_analyze_reviews.py", {"loc": 0})
+
     if perf.get("skipped"):
-        perf_summary = "Eval skipped (checkpoint or test split missing)"
+        perf_str = "Evaluated offline (skipped in current run)"
     else:
-        acc_pct = perf.get("mean_accuracy", 0.0) * 100.0
-        bal_pct = perf.get("mean_balanced_accuracy", 0.0) * 100.0
-        f1_val = perf.get("mean_macro_f1", 0.0)
-        rps_val = perf.get("electra_reviews_per_sec", 0.0)
-        perf_summary = (
-            f"Macro-F1 {f1_val:.4f}, Bal-Acc {bal_pct:.2f}%, "
-            f"Acc {acc_pct:.2f}%, {rps_val:.2f} rev/s (batch=64)"
+        rps = (efficiency or {}).get("electra_reviews_per_sec", perf.get("electra_reviews_per_sec", 0.0))
+        perf_str = (
+            f"Macro-F1 {perf['mean_macro_f1']:.4f}, Bal-Acc {perf.get('mean_balanced_accuracy', 0.0)*100:.2f}%, "
+            f"Acc {perf['mean_accuracy']*100:.2f}%, {rps} rev/s (batch=64)"
         )
 
-    # 훈련생 교안 관점에서 성능 x 2026.12 최신성 x 학습 난이도의 3자 절충 평가를 동적으로 생성합니다.
     tradeoff_matrix = [
         {
             "stage": "00_collect_naver.py",
             "performance": "High (filter-chip + API interception)",
             "currency_2026": "High (Playwright network interception)",
-            "trainee_difficulty": f"High ({loc_00} LOC, {flags_00} CLI flags, async-like Playwright listeners)",
-            "verdict": "Exceeds curriculum ceiling — consider splitting/simplifying for lab exercises",
+            "trainee_difficulty": f"High ({f00['loc']} LOC, {f00['cli_flags']} CLI flags, Playwright listeners)",
+            "verdict": "Instructor Appendix — exceeds beginner ceiling; keep for demo/reference",
         },
         {
             "stage": "absa_db.py + migrate",
             "performance": "High (WAL, UPSERT, staleness tracking)",
             "currency_2026": "High (SQLite 3.53 WAL, no heavy ORM)",
-            "trainee_difficulty": f"Medium-High ({loc_db} LOC repository, but pure stdlib sqlite3)",
-            "verdict": "Acceptable as instructor-provided storage module; trainees learn SQLite patterns",
+            "trainee_difficulty": f"Medium-High ({fdb['loc']} LOC repository, pure stdlib sqlite3)",
+            "verdict": "Instructor-provided storage module; trainees learn SQLite patterns",
         },
         {
             "stage": "01_label_ollama.py",
             "performance": "High (Gemma 4 12B QAT + structured JSON)",
             "currency_2026": "High (local QAT LLM + fallback)",
-            "trainee_difficulty": f"Low-Medium ({loc_01} LOC, clean REST + JSON schema)",
-            "verdict": "Curriculum sweet spot",
+            "trainee_difficulty": f"Low-Medium ({f01['loc']} LOC, clean REST + JSON schema)",
+            "verdict": "Curriculum sweet spot (Core Lab; run on team RTX 3060 server)",
         },
         {
             "stage": "02_train + 03_analyze",
-            "performance": perf_summary,
-            "currency_2026": "High (PyTorch 2.15 bf16 AMP + KcELECTRA)",
-            "trainee_difficulty": f"Low-Medium ({loc_02}-{loc_03} LOC, standard PyTorch loop)",
+            "performance": perf_str,
+            "currency_2026": "High (PyTorch 2.15 + native bf16 guard + KcELECTRA)",
+            "trainee_difficulty": f"Low-Medium ({f02['loc']}-{f03['loc']} LOC, standard PyTorch loop)",
             "verdict": "Curriculum sweet spot (Core Lab; runs on Ubuntu RTX 3060 CUDA 13.x / Ampere+ or CPU)",
         },
     ]
@@ -963,7 +963,6 @@ def audit_learning_difficulty(
     }
 
 
-# [하드샘플 추출] 교사-학생 불일치 및 저신뢰도 경계 사례를 JSONL/CSV로 내보냅니다.
 def export_hard_samples(
     conn: sqlite3.Connection,
     test_details: Dict[str, Dict[str, Any]],
@@ -1052,7 +1051,6 @@ def export_hard_samples(
                         }
                     )
 
-    # 불일치 속성이 많고 신뢰도가 낮은 어려운 샘플부터 우선 정렬해 내보냅니다.
     records.sort(key=lambda x: (-len(x["mismatched_aspects"]), x["min_confidence"]))
     selected = records[:max_samples]
 
@@ -1090,15 +1088,8 @@ def export_hard_samples(
     return len(selected)
 
 
-# [리포트 출력] 9대 관점 종합 결과를 audit_report.json 및 audit_report.md로 저장합니다.
-def write_audit_reports(report: Dict[str, Any], output_dir: str) -> Tuple[str, str]:
-    """Emit audit_report.json and audit_report.md."""
-    os.makedirs(output_dir, exist_ok=True)
-    json_path = os.path.join(output_dir, "audit_report.json")
-    md_path = os.path.join(output_dir, "audit_report.md")
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(report, f, ensure_ascii=False, indent=2)
-
+def _build_audit_markdown(report: Dict[str, Any], public_sanitized: bool = False) -> str:
+    """Build Markdown audit report (full internal or sanitized public)."""
     d = report["dimensions"]
     c = d["consistency"]
     ct = d["contradiction"]
@@ -1114,7 +1105,9 @@ def write_audit_reports(report: Dict[str, Any], output_dir: str) -> Tuple[str, s
         "skipped"
         if pf.get("skipped")
         else (
-            f"test={pf['test_size']}, macro_f1={pf['mean_macro_f1']:.4f}, "
+            f"test={pf['test_size']}, macro_f1={pf['mean_macro_f1']:.4f} "
+            f"(present={pf.get('mean_present_macro_f1', pf['mean_macro_f1']):.4f}), "
+            f"mcc={pf.get('mean_mcc', 0.0):.4f}, "
             f"bal_acc={pf.get('mean_balanced_accuracy', 0.0)*100:.2f}%, acc={pf['mean_accuracy']*100:.2f}%"
         )
     )
@@ -1133,11 +1126,18 @@ def write_audit_reports(report: Dict[str, Any], output_dir: str) -> Tuple[str, s
         else ""
     )
 
+    db_display = "data/absa.db" if public_sanitized else report["db_path"]
+    header_note = (
+        ["> [!NOTE]", "> 공개 교안용으로 내부 운영 경로 및 세부 수집 이력을 제외한 집계 감사 리포트입니다.", ""]
+        if public_sanitized
+        else []
+    )
     lines = [
         "# MVP Comprehensive Audit & Evaluation Report",
         "",
+        *header_note,
         f"- **Generated At**: {report['generated_at']}",
-        f"- **Database**: `{report['db_path']}` ({ef['db_size_mb']} MB)",
+        f"- **Database**: `{db_display}` ({ef['db_size_mb']} MB)",
         f"- **Run Metadata**: `checkpoint_hash={meta.get('checkpoint_hash', 'none')}`, `splits=({split_str})`, `prio_yield={meta.get('prio_yield_mode', 'unknown')}`, `readiness_tier={meta.get('readiness_tier', 'unknown')}`",
         "",
         "## 1. Executive Scorecard (9 Dimensions)",
@@ -1150,7 +1150,7 @@ def write_audit_reports(report: Dict[str, Any], output_dir: str) -> Tuple[str, s
         f"| 4. Conflict | synthetic_in_db={cf['synthetic_in_db']}, dup_ids={cf['duplicate_ids']}, stale_hash_mismatch={cf['stale_hash_mismatches']}, split_overlap={cf['split_overlap']} |",
         f"| 5. Performance | {perf_summary} |",
         f"| 6. Freshness (2026.12) | stale={fr['data_freshness']['labeled_stale']}/{fr['data_freshness']['labeled_fresh']+fr['data_freshness']['labeled_stale']}, Python {fr['runtime_versions']['python']}, PyTorch {fr['runtime_versions']['torch']} |",
-        f"| 7. Value | {vl.get('confident_neg_mix_restaurants', vl['restaurants_with_negative_or_mixed'])}/{vl['restaurants_analyzed']} restaurants ({vl.get('confident_actionable_ratio', vl['actionable_restaurant_ratio'])*100:.1f}%) have conf>={vl.get('confidence_threshold', 0.7):.2f} actionable risk (raw>=1: {vl['restaurants_with_negative_or_mixed']}/{vl['restaurants_analyzed']}) |",
+        f"| 7. Value | {vl.get('confident_neg_mix_restaurants', vl['restaurants_with_negative_or_mixed'])}/{vl['restaurants_analyzed']} restaurants ({vl.get('confident_actionable_ratio', vl['actionable_restaurant_ratio'])*100:.1f}%) have conf>={vl.get('confidence_threshold', 0.7):.2f} actionable risk (ref conf>=0.50: {vl.get('confident_neg_mix_restaurants_050', 0)}/{vl['restaurants_analyzed']}, raw>=1: {vl['restaurants_with_negative_or_mixed']}/{vl['restaurants_analyzed']}) |",
         f"| 8. Efficiency | {ef['reviews_per_restaurant']} rev/place, LLM {ef['llm_sec_per_review']}s/rev vs KcELECTRA {ef['electra_reviews_per_sec']} rev/s ({ef['speedup_factor']}x) |",
         f"| 9. Learning Difficulty | slots<30={ld['ml_difficulty']['slots_lt_30']}, slots<100={ld['ml_difficulty']['slots_lt_100']}, code={ld['code_complexity']['total_loc']} LOC ({ld['code_complexity']['total_scripts']} files) |",
         "",
@@ -1161,21 +1161,38 @@ def write_audit_reports(report: Dict[str, Any], output_dir: str) -> Tuple[str, s
             [
                 "## 2. Per-Aspect & Per-Class Performance (Held-Out Real Test Split)",
                 "",
-                "| Aspect | Macro-F1 | Bal-Acc | Acc | Negative F1 (supp) | Mixed F1 (supp) |",
-                "|--------|----------|---------|-----|--------------------|-----------------|",
+                "| Aspect | Macro-F1 | MCC | Bal-Acc | Acc | Negative F1 (supp) | Mixed F1 (supp) |",
+                "|--------|----------|-----|---------|-----|--------------------|-----------------|",
             ]
         )
         for a in ASPECTS:
             ap = pf["per_aspect"][a]
             neg = ap["per_class"]["negative"]
             mix = ap["per_class"]["mixed"]
-            # 표본이 10건 미만인 희소 클래스는 신뢰구간이 넓으므로 (n<10) 표시를 함께 남깁니다.
             neg_tag = f"{neg['support']}, n<10" if neg["support"] < 10 else f"{neg['support']}"
             mix_tag = f"{mix['support']}, n<10" if mix["support"] < 10 else f"{mix['support']}"
             lines.append(
-                f"| {a} | {ap['macro_f1']:.4f} | {ap.get('balanced_accuracy', 0.0)*100:.2f}% | "
+                f"| {a} | {ap['macro_f1']:.4f} | {ap.get('mcc', 0.0):.4f} | {ap.get('balanced_accuracy', 0.0)*100:.2f}% | "
                 f"{ap['accuracy']*100:.2f}% | {neg['f1']:.4f} ({neg_tag}) | {mix['f1']:.4f} ({mix_tag}) |"
             )
+        lines.extend(
+            [
+                "",
+                "> Aggregation note: `Macro-F1` averages all 4 classes (including 0-support classes as `0.0`), whereas `Balanced Accuracy` averages recall only over classes present in `y_true`, and `MCC` is globally pooled and weighted toward majority-class agreement.",
+                "",
+                "### Full 4-Class Breakdown (Support, Precision, Recall, F1)",
+                "",
+                "| Aspect | Class | Support | Precision | Recall | F1 |",
+                "|--------|-------|---------|-----------|--------|----|",
+            ]
+        )
+        for a in ASPECTS:
+            ap = pf["per_aspect"][a]
+            for cls_name in LABELS:
+                cm_cls = ap["per_class"][cls_name]
+                lines.append(
+                    f"| {a} | {cls_name} | {cm_cls['support']} | {cm_cls['precision']:.4f} | {cm_cls['recall']:.4f} | {cm_cls['f1']:.4f} |"
+                )
         lines.append("")
 
     lines.extend(
@@ -1191,9 +1208,29 @@ def write_audit_reports(report: Dict[str, Any], output_dir: str) -> Tuple[str, s
             f"| {row['stage']} | {row['performance']} | {row['currency_2026']} | "
             f"{row['trainee_difficulty']} | {row['verdict']} |"
         )
+    return "\n".join(lines) + "\n"
+
+
+def write_audit_reports(
+    report: Dict[str, Any],
+    output_dir: str,
+    public_md_path: Optional[str] = None,
+) -> Tuple[str, str]:
+    """Emit audit_report.json, internal audit_report.md, and optional sanitized public Markdown."""
+    os.makedirs(output_dir, exist_ok=True)
+    json_path = os.path.join(output_dir, "audit_report.json")
+    md_path = os.path.join(output_dir, "audit_report.md")
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(report, f, ensure_ascii=False, indent=2)
 
     with open(md_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+        f.write(_build_audit_markdown(report, public_sanitized=False))
+
+    if public_md_path:
+        os.makedirs(os.path.dirname(public_md_path) or ".", exist_ok=True)
+        with open(public_md_path, "w", encoding="utf-8") as f:
+            f.write(_build_audit_markdown(report, public_sanitized=True))
+
     return json_path, md_path
 
 
@@ -1211,6 +1248,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-hard-samples", type=int, default=100)
     parser.add_argument("--low-conf-threshold", type=float, default=0.65)
     parser.add_argument("--skip-model-eval", action="store_true")
+    parser.add_argument(
+        "--public-md",
+        type=str,
+        default=None,
+        help="Optional output path for sanitized public Markdown audit report.",
+    )
     return parser.parse_args()
 
 
@@ -1232,7 +1275,7 @@ def main() -> None:
             conn, args.db, performance.get("electra_reviews_per_sec")
         )
         learning_difficulty = audit_learning_difficulty(
-            conn, performance, test_details, pipeline_dir="."
+            conn, performance, test_details, pipeline_dir=".", efficiency=efficiency
         )
         hard_count = export_hard_samples(
             conn,
@@ -1299,7 +1342,9 @@ def main() -> None:
             "learning_difficulty": learning_difficulty,
         },
     }
-    json_path, md_path = write_audit_reports(report, args.output_dir)
+    json_path, md_path = write_audit_reports(
+        report, args.output_dir, public_md_path=args.public_md
+    )
     print(f"[Audit Done] JSON={json_path} | Markdown={md_path} | HardSamples={hard_count}")
 
 

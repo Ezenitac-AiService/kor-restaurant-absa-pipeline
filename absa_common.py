@@ -327,18 +327,24 @@ def split_train_val_test_safe(
         val_recs, test_recs = _safe_stratified_split(temp_recs_raw, temp_keys, 0.5, seed)
         train_base = [p[0] for p in train_pairs]
     else:
-        # Fallback if dataset has too few unbiased rows
+        # 무작위 실데이터가 10건 미만인 폴백에서도 합성 데이터는 절대 Val/Test에 넣지 않습니다.
+        real_records = [r for r in records if not bool(r.get("is_synthetic", False))]
+        synthetic_train_only = [r for r in records if bool(r.get("is_synthetic", False))]
+        if len(real_records) < 3:
+            raise ValueError(
+                f"실데이터가 3건 미만이어서 분할할 수 없습니다 (현재 {len(real_records)}건)."
+            )
         print(
             f"[WARNING] Only {len(unbiased_real)} unbiased 'random' records (< 10); "
-            "falling back to splitting all records (prioritized/unselected/synthetic may enter val/test)."
+            "falling back to splitting non-synthetic records (synthetic rows remain train-only)."
         )
         train_base, temp_recs = train_test_split(
-            records, test_size=0.3, random_state=seed
+            real_records, test_size=0.3, random_state=seed
         )
         val_recs, test_recs = train_test_split(
             temp_recs, test_size=0.5, random_state=seed
         )
-        train_only = []
+        train_only = synthetic_train_only
 
     train_recs = list(train_base) + train_only
     rng = random.Random(seed)

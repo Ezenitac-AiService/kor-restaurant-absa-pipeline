@@ -47,8 +47,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--exclude-split",
         type=str,
-        default=None,
-        help="Optional split name in --split-ids (e.g. 'test') to exclude when exporting relabel candidates.",
+        default="test",
+        help="Split name in --split-ids to exclude when exporting relabel candidates (default: 'test'; pass 'none' to disable).",
     )
     parser.add_argument("--candidate-limit", type=int, default=500)
     return parser.parse_args()
@@ -59,13 +59,13 @@ def export_relabel_candidates(
     conn: Any,
     output_path: str,
     split_ids_path: Optional[str] = None,
-    exclude_split: Optional[str] = None,
+    exclude_split: Optional[str] = "test",
     limit: int = 500,
 ) -> int:
     """Export prioritized non-+think review_ids (disagreements -> prioritized -> cues) for --think relabeling."""
     all_labeled = get_labeled_reviews(conn, include_stale=False)
     excluded: set[str] = set()
-    if exclude_split and split_ids_path and os.path.exists(split_ids_path):
+    if exclude_split and str(exclude_split).lower() != "none" and split_ids_path and os.path.exists(split_ids_path):
         excluded = {str(x) for x in load_json(split_ids_path).get(exclude_split, [])}
 
     run_id = _audit_mod._latest_completed_run_id(conn)

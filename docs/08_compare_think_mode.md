@@ -42,10 +42,10 @@ uv run 08_compare_think_mode.py --split-ids outputs/model/split_ids.json --split
 # 2) 테스트셋 전체 비교 및 불일치 CSV 생성 (중단 시 자동 이어하기, +think 기준 행 자동 제외 및 baseline_labels 스냅샷 저장)
 uv run 08_compare_think_mode.py --split-ids outputs/model/split_ids.json --split test
 
-# 3) 선별 --think 재라벨링 후보 500건 추출 (불일치 -> 우선선별 -> 부정단서 순, --exclude-split test 선택 가능)
+# 3) 선별 --think 재라벨링 후보 500건 추출 (불일치 -> 우선선별 -> 부정단서 순, 기본값으로 --exclude-split test 적용; 비활성화는 --exclude-split none)
 #    참고: 내부 운영 DB의 실제 review_id 목록 파일은 비공개 데이터 보호를 위해 공개 저장소에서 제외되었으며,
 #    훈련생은 자신의 DB에서 아래 명령으로 재라벨링 후보 ID 목록을 직접 생성합니다.
-uv run 08_compare_think_mode.py --db data/absa.db --split-ids outputs/model/split_ids.json --exclude-split test --export-relabel-candidates outputs/teacher2/relabel_candidates.txt --candidate-limit 500
+uv run 08_compare_think_mode.py --db data/absa.db --split-ids outputs/model/split_ids.json --export-relabel-candidates outputs/teacher2/relabel_candidates.txt --candidate-limit 500
 ```
 
 ---
@@ -59,15 +59,17 @@ uv run 08_compare_think_mode.py --db data/absa.db --split-ids outputs/model/spli
 - 속성별 일치율 / `Cohen's kappa`: `taste` `96.86% / 0.8612`, `portion` `96.52% / 0.8389`, `price` `99.30% / 0.9549`, `cleanliness` `99.30% / 0.9684`, `atmosphere` `96.17% / 0.9242`, `kindness` `98.26% / 0.9588`
 
 ### 5.2 학생 모델(KcELECTRA) 평가: 이번 실행에서 관찰된 변화와 한계점
-- **관찰된 강점**:
-  - **재현 가능한 고정 분할·속도·위험 탐지 회복**: `test=323` 기준(`--frozen-splits --class-weights`) **4클래스 `Macro-F1` `0.5363`** (등장 상한 `0.6283`), **`Balanced Accuracy` `68.52%`**, `Mean MCC` `0.8322`(다수 클래스 지배), `Accuracy` `95.77%`, 10-bin `ECE` `0.0421`를 기록했으며, 경량 학생 모델(`약 420건/s`, `batch_size=64`, 비-`+think` LLM 대비 `약 840배`, 실행별 정밀 실측은 [audit_report.md](../outputs/audit/audit_report.md) 참고)로 대규모 리뷰를 빠르게 처리합니다.
-  - **주요 부정 포착 및 위험 매장 탐지**: `kindness` 부정 `0.6667` (`4건, n<10`), `price` 부정 `0.4000` (`1건, n<10`), `taste` 부정 `0.3333` (`1건, n<10`), `conf>=0.70` 위험 매장 `4/31곳` (`conf>=0.50`: `9/31곳`, 원시 `24/31곳`; `--class-weights` 미사용 시 `0/31곳` 대비 탐지력 회복)
+- **동일 고정 분할(`test=323`) 이전 대비 변화 (`--seed 42` 단일 시드)**:
+  - `021` 이전 기준선(`eval_report.pre_021.json`: `Macro-F1 0.6197`, `Balanced Accuracy 76.19%`) 대비, 라벨 확장 및 `--class-weights` 재학습 후 현재 실행(`Macro-F1 0.5363`, `Balanced Accuracy 68.52%`)에서는 **소수 클래스(`n=1~4`) 지표가 하락**했습니다(`Test=323` 라벨 구성: `gemma4:12b-it-qat` `250건` + `...+think` `73건`, `gemini_curated` `0건`).
+- **관찰된 지표 및 무결성**:
+  - **재현 가능한 고정 분할·속도·위험 탐지 회복**: `test=323` 기준(`--frozen-splits --class-weights --seed 42`) **4클래스 `Macro-F1` `0.5363`** (등장 클래스 기준(present-only) `0.6283`), **`Balanced Accuracy` `68.52%`**, `Mean MCC` `0.8322`(속성별 다중클래스 MCC 평균 시 희소 클래스가 묻힘), `Accuracy` `95.77%`, 10-bin `ECE` `0.0421`를 기록했으며, 경량 학생 모델(`약 420건/s`, `batch_size=64`, `01_label_ollama.py` 요청 단위 실측 중앙값 `think=False` 10건 `1.878초/건`·`--think` 5건 `16.830초/건` 대비 **수백 배** 이상이며 순차 대 배치 조건 상이 — 정밀 실측은 [audit_report.md](../outputs/audit/audit_report.md) 참고)로 대규모 리뷰를 빠르게 처리합니다.
+  - **주요 부정 포착 및 위험 매장 탐지**: `kindness` 부정 `0.6667` (`4건, n<10`), `price` 부정 `0.4000` (`1건, n<10`), `taste` 부정 `0.3333` (`1건, n<10`), `conf>=0.70` 위험 매장 `4/31곳` (`conf>=0.50`: `9/31곳`, 원시 `24/31곳`; `--class-weights` 미사용 시 `0/31곳`)
   - **무결성·추적성**: `checkpoint_hash=666df9e889e4`, `fk_err=0`, `summary_mismatch=0`, `synthetic_in_db=0`, `split_overlap=0`, 홀드아웃 불일치율(`18.9%`)과 전체 불일치율(`13.9%`) 분리 집계
 - **한계점**:
   - **학습셋 내 비율 상한 합성 증강**: `train=3,422건`에는 실데이터 외에 `1:3` / `<= 18` 비율 상한을 준수한 학습 전용 합성 증강 데이터 `150건`(`augmented_reviews.jsonl`)이 포함됩니다(`val=322`, `test=323`은 `--frozen-splits` 순수 실데이터).
-  - **극희소 표본(`n<10`) 및 `0.0` F1 슬롯**: 테스트셋(`323건`) 내 `negative` `14건`, `mixed` `6건`뿐이라 표본 1~4건 차이에도 지표가 크게 움직이며 `portion`·`cleanliness` 부정 및 3개 `mixed`(`0건`) F1이 `0.0000`입니다. (`--class-weights` 미사용 시 10-bin `ECE=0.0139`·`Macro-F1=0.5604`이나 `Value 0/31곳`으로 맞바꿈)
-  - **데이터 준비 등급 미달**: 전체 유효 라벨 `3,917건`(`think=False` `1,960` + `--think` `1,603` + 검수 실리뷰 `354`) 중 `slots<30 = 12`, `slots<100 = 12`로 **`readiness_tier = insufficient`** 상태가 유지됩니다.
-  - **실버 라벨 상한 & 다수 클래스 지배**: 테스트 정답 역시 교사 LLM 실버 라벨이므로 절대 정확도가 아니라 교사-학생 일치도를 측정한 값이며, `MCC 0.8322`는 다수 클래스(`not_mentioned`)가 좌우합니다.
+  - **극희소 표본(`n<10`) 및 `0.0` F1 슬롯**: 테스트셋(`323건`) 내 `negative` `14건`, `mixed` `6건`뿐이라 표본 1~4건 차이에도 지표가 크게 움직이며 `portion`·`cleanliness` 부정 및 3개 `mixed`(`0건`) F1이 `0.0000`입니다. (`--class-weights` 미사용 시 10-bin `ECE=0.0139`·`Macro-F1=0.5604`이나 `Value 0/31곳`으로 보정과 탐지 간 맞바꿈이 발생)
+  - **데이터 준비 등급 미달**: 전체 유효 라벨 `3,917건`(`think=False` `1,960` + `--think` `1,603` + `gemini_curated` `354`건 — `gemini-4-hydrogen` 외부 LLM 라벨링, 사람 검수 아님, Train 전용) 중 `slots<30 = 12`, `slots<100 = 12`로 **`readiness_tier = insufficient`** 상태가 유지됩니다.
+  - **실버 라벨 상한 & 다수 클래스 지배**: 테스트 정답 역시 교사 LLM 실버 라벨이므로 절대 정확도가 아니라 교사-학생 일치도를 측정한 값이며, 속성별 다중클래스 `MCC`를 평균할 때 다수 클래스(`not_mentioned`) 영향으로 희소 클래스 부진이 묻힐 수 있습니다.
 
 ### 5.3 보정과 탐지의 맞바꿈 실습 (`--class-weights` 사용 vs 미사용 비교)
 
@@ -81,26 +83,26 @@ uv run 08_compare_think_mode.py --db data/absa.db --split-ids outputs/model/spli
 - **실습 포인트**: `--class-weights`를 끄면 다수 클래스 중심 보정(`ECE=0.0139`)과 `Macro-F1`(`0.5604`)은 소폭 높아지지만 소수 클래스 확신도가 떨어져 고신뢰 위험 매장이 `0/31곳`이 됩니다. 반대로 `--class-weights`를 켜면 `Bal-Acc`(`68.52%`)와 위험 매장 탐지(`4/31곳`, `conf>=0.50` `9/31곳`)가 회복되는 대신 `ECE`가 `0.0421`로 상승하는 맞바꿈이 일어납니다. (원시 감사 실행 지표는 [audit_report.md](../outputs/audit/audit_report.md) 참고)
 
 ### 5.4 의도적 범위 제외 및 타당성 (Scope Boundaries & Rationale)
-- **절대 정확도 80–90% 목표 미설정**: 본 교안은 전이학습·지식 증류 파이프라인의 구조와 효율(`약 420건/s`, `약 840배`)을 보여주는 교육용 프로젝트이며, 정확도를 80–90%까지 끌어올리는 고도화는 훈련생이 직접 프로젝트를 수행하며 달성할 목표입니다.
-- **사람 골드 도전 세트(100~200건) 및 불일치 검수 필수 게이트 미포함**: `disagreements_for_review.csv` (`*_gold` 컬럼)가 이미 준비되어 있으므로, 골드 라벨 검수는 **수업 권장 실습 활동**(2인 1조)으로, 도전 세트 구축은 **심화 과제**로 활용합니다.
+- **절대 정확도 80–90% 목표 미설정**: 본 교안은 전이학습·지식 증류 파이프라인의 구조와 배치 추론 효율(순차 LLM 대비 **수백 배**, 측정 조건 상이)을 보여주는 교육용 프로젝트이며, 정확도를 80–90%까지 끌어올리는 고도화는 훈련생이 직접 프로젝트를 수행하며 달성할 목표입니다.
+- **사람 골드 도전 세트 및 불일치 검수 필수 게이트 미포함**: `disagreements_for_review.csv` (`*_gold` 컬럼)가 이미 준비되어 있으므로, 골드 라벨 검수는 **수업 권장 실습 활동**(2인 1조)으로, 도전 세트 구축은 **심화 과제**로 활용합니다.
 
 ---
 
 ## 6. 한계 극복을 위한 단계별 개선 가이드
 
-1. **골드 라벨 검수 시트 작성 (200~300건)**:
+1. **골드 라벨 검수 시트 작성 (수업 실습 과제)**:
    - `outputs/teacher2/disagreements_for_review.csv`의 `*_gold` 컬럼과 무작위 표본을 2인이 독립 라벨링(`Cohen's kappa` 측정)하여 교사·학생 모델의 절대 정확도를 확인합니다.
-2. **약한 희소 슬롯 집중 보강 (`taste`·`price` 부정, `mixed` 전체)**:
+2. **약한 희소 슬롯 집중 보강 (`portion`·`cleanliness` 부정, `mixed` 전체)**:
    ```bash
    # 부족 슬롯 진단 후 부정/복합 단서 리뷰 우선 선별 및 학습 전용 증강
    uv run 04_budget_analysis.py --db data/absa.db --mode diagnose --min-per-class 15
    uv run 05_prioritize_and_augment.py --mode augment --db data/absa.db --target-per-slot 100 --max-augment 600
    ```
-3. **비혼잡 시간대 `--think` 점진 확대**:
+3. **비혼잡 시간대 `--think` 점진 확대 (고정 분할 유지)**:
    ```bash
-   # 추가 선별 ID 목록을 만들어 --think 재라벨링 후 재학습·재감사
+   # 추가 선별 ID 목록(기본값으로 test 분할 제외)을 만들어 --think 재라벨링 후 --frozen-splits로 재학습·재감사
    uv run 01_label_ollama.py --db data/absa.db --think --overwrite --ids-file outputs/teacher2/relabel_candidates.txt
-   uv run 02_train_electra.py --db data/absa.db --augment-input outputs/augmented_reviews.jsonl --epochs 10 --class-weights
+   uv run 02_train_electra.py --db data/absa.db --augment-input outputs/augmented_reviews.jsonl --frozen-splits outputs/model/split_ids.json --epochs 10 --class-weights
    uv run 07_audit_mvp.py --db data/absa.db --model-dir outputs/model --analysis-dir outputs/analysis
    ```
 4. **표본 확보(`n >= 10`) 후 임계값·손실 튜닝**: 각 속성 테스트셋의 `negative`/`mixed` 표본이 `10건` 이상 확보된 뒤 클래스별 확률 임계값 보정을 적용해 정밀도·재현율 균형을 맞춥니다.

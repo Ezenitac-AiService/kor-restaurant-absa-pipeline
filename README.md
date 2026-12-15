@@ -1,23 +1,23 @@
 # 한국어 음식점 리뷰 속성 기반 감성 분석(ABSA) 파이프라인 교안
 
-[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Python 3.11–3.12](https://img.shields.io/badge/Python-3.11%E2%80%933.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![PyTorch 2.15](https://img.shields.io/badge/PyTorch-2.15-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
 [![SQLite 3.53 WAL](https://img.shields.io/badge/SQLite-3.53%20WAL-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
-[![License: MIT (Educational AS-IS)](https://img.shields.io/badge/License-MIT%20(Educational%20AS--IS)-green.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Educational Use](https://img.shields.io/badge/Purpose-Educational%20%26%20Research-blue.svg)](#라이선스-및-이용-조건)
-[![No Maintenance](https://img.shields.io/badge/Maintenance-None%20(AS--IS)-lightgrey.svg)](LICENSE)
+[![No Maintenance](https://img.shields.io/badge/Maintenance-None%20(AS--IS)-lightgrey.svg)](#라이선스-및-이용-조건)
 
-로컬 LLM(**Gemma 4 12B QAT**)의 구조화 라벨링(Teacher)과 경량 한국어 인코더(**KcELECTRA-base-v2022**) 파인튜닝(Student)을 결합하고, **SQLite WAL 저장소**로 중복·갱신·증분 학습/분석을 관리하는 **6속성 × 4클래스 한국어 음식점 리뷰 ABSA(Aspect-Based Sentiment Analysis)** 교육용 파이프라인입니다.
+로컬 LLM(**Gemma 4 12B QAT**)의 구조화 라벨링(Teacher)과 경량 한국어 인코더(**KcELECTRA-base-v2022**, 교안 기준선 재현성을 위해 고정) 파인튜닝(Student)을 결합하고, **SQLite WAL 저장소**로 중복·갱신·증분 학습/분석을 관리하는 **6속성 × 4클래스 한국어 음식점 리뷰 ABSA(Aspect-Based Sentiment Analysis)** 교육용 파이프라인입니다.
 
 > [!IMPORTANT]
 > **교안의 목적과 목표 범위 (Transfer Learning & Knowledge Distillation)**
-> - 본 저장소는 **전이학습과 지식 증류**(Transfer Learning & Knowledge Distillation)를 통해 무거운 교사 LLM(`Gemma 4 12B QAT`)의 판단을 경량 인코더(`KcELECTRA-base-v2022`)로 옮겨 **실용적인 추론 속도**(`약 420건/s`, 비-`+think` LLM 대비 `약 840배`)와 **재현 가능한 파이프라인**을 구현하는 과정을 가르치는 **교육용 교안**입니다.
+> - 본 저장소는 **전이학습과 지식 증류**(Transfer Learning & Knowledge Distillation)를 통해 무거운 교사 LLM(`Gemma 4 12B QAT`)의 판단을 경량 인코더(`KcELECTRA-base-v2022`)로 옮겨 **실용적인 배치 추론 속도**(순차 LLM 대비 **수백 배** 수준, 측정 조건 상이)와 **재현 가능한 파이프라인**을 구현하는 과정을 가르치는 **교육용 교안**입니다.
 > - 따라서 완성 모델의 **절대 정확도 80–90% 달성은 본 교안의 목표가 아니며**, 추가 데이터 확보와 성능 고도화는 훈련생이 직접 프로젝트를 수행하며 달성해야 할 과제입니다.
 
 > [!IMPORTANT]
 > **교육·연구 목적 및 법적 준수 안내 (Educational & Research Use Only)**
 > - 본 저장소는 머신러닝·NLP 파이프라인 학습 및 교안 목적으로만 제공됩니다.
-> - 수집 모듈(`00_collect_naver.py`)은 **강사 시연·참고용 부록**입니다. 네이버 등 대상 플랫폼의 이용약관은 CAPTCHA/접근 제한 우회 여부와 무관하게 **사전 허락 없는 매크로·로봇·스크래퍼 등 자동화 수단을 통한 수집 시도 자체를 금지**하며, 국내 민사 판례에서도 무단 크롤링 DB에 대한 손해배상 및 데이터 삭제 명령이 인정된 바 있습니다. 허락 없는 실서비스 수집은 엄격히 금지합니다.
+> - 수집 모듈(`00_collect_naver.py`)은 **강사 시연·참고용 부록**입니다. 네이버 등 대상 플랫폼의 이용약관은 CAPTCHA/접근 제한 우회 여부와 무관하게 **사전 허락 없는 매크로·로봇·스크래퍼 등 자동화 수단을 통한 수집 시도 자체를 금지**합니다. 국내 판례에서도 형사 사건은 무죄로 확정되었으나(대법원 2022.5.12. 선고 `2021도1533`), 민사 사건에서는 부정경쟁행위 및 손해배상 책임이 인정되었습니다(서울고법 `2021나2034740`). 또한 실제 리뷰 원문(닉네임·문맥상 식별정보)을 외부 클라우드 LLM으로 전송할 때는 **개인정보보호법(제3자 제공·국외 이전)** 준수 여부를 반드시 검토해야 합니다. 허락 없는 실서비스 수집은 엄격히 금지합니다.
 > - 본 공개 저장소에는 실제 크롤링된 매장/리뷰 원문 데이터(`data/absa.db`, `data/collected/`)가 전혀 포함되어 있지 않으며, 훈련생 실습에는 자체 제작한 가상 샘플(`data/sample_reviews.csv`)을 사용하도록 설계되었습니다.
 
 ---
@@ -60,32 +60,32 @@ flowchart TD
 
 ## 3. MVP 실증 및 9대 관점 감사 성과
 
-실제 실증 환경(RTX 3060 12GB, 정제 후 `5,505`건 리뷰 / `3,917`건 유효 라벨 / `31`개 분석 매장) 기준 검증 결과는 [audit_report.md](outputs/audit/audit_report.md)에서 확인할 수 있습니다.
+실제 실증 환경(RTX 3060 12GB, 정제 후 `5,505`건 리뷰 / `3,917`건 유효 라벨 / DB 전체 `95`개 매장 중 분석 기준 충족 `31`개 매장) 기준 검증 결과는 [audit_report.md](outputs/audit/audit_report.md)에서 확인할 수 있습니다.
 
 | 평가 항목 | 검증 결과 |
 |-----------|-----------|
-| **핵심 분류 성능 (`02_train_electra.py`)** | 고정 실데이터 홀드아웃(`323건`, `--frozen-splits --class-weights`) **4클래스 Macro-F1 `0.5363`** (등장 클래스 상한 `0.6283`), **Balanced Accuracy `68.52%`**, **Mean MCC `0.8322`**(다수 클래스 지배 지표, 평균 정확도 `95.77%`, 10-bin `ECE=0.0421`; `--class-weights` 미사용 시 `Macro-F1 0.5604`, `ECE=0.0139`) |
+| **핵심 분류 성능 (`02_train_electra.py`)** | 고정 실데이터 홀드아웃(`323건`, `--frozen-splits --class-weights --seed 42`) **4클래스 Macro-F1 `0.5363`** (등장 클래스 기준(present-only) `0.6283`), **Balanced Accuracy `68.52%`**, **Mean MCC `0.8322`**(속성별 다중클래스 MCC 평균 시 희소 클래스가 묻힘, 평균 정확도 `95.77%`, 10-bin `ECE=0.0421`; `021` 이전 동일 분할 `Macro-F1 0.6197`·`Bal-Acc 76.19%` 대비 하락; `--class-weights` 미사용 시 `Macro-F1 0.5604`, `ECE=0.0139`) |
 | **데이터 정합성 (`Consistency`/`Conflict`)** | `schema_v=2`, 단문(`10자 미만`) `0건`, 외래키 오류 `0건`, 요약 집계 불일치 `0건`, 합성 데이터 DB 유입 `0건`, 분할 누수 `0건` (`checkpoint_hash=666df9e889e4`) |
-| **추론 모드 일치도 비교 (`08_compare_think_mode.py`)** | 직전 홀드아웃 `287건` `think=False` vs `think=True` 비교(`empty_thinking_count=0`, 평균 `15.85초/건`, 완전 일치율 `88.15%`, 속성별 `kappa=0.8389~0.9684`) + 유효 라벨 `3,917건`(`think=False` `1,960건` + `--think` `1,603건` + 추가 검수 실리뷰 `354건`) 및 `1:3`/`<= 18` 비율 상한 정제(`150건`)·`--frozen-splits` 재학습 |
-| **추론 가속비 (`Efficiency`)** | KcELECTRA 배치(`batch_size=64`) **`약 420건/s`** (비-`+think` `ollama` 중앙값 `2.0s/건` 대비 **`약 840배`**, 실행별 정밀 실측은 [audit_report.md](outputs/audit/audit_report.md) 참고) |
+| **추론 모드 일치도 비교 (`08_compare_think_mode.py`)** | 직전 홀드아웃 `287건` `think=False` vs `think=True` 비교(`empty_thinking_count=0`, 평균 `15.85초/건`, 완전 일치율 `88.15%`, 속성별 `kappa=0.8389~0.9684`) + 유효 라벨 `3,917건`(`think=False` `1,960건` + `--think` `1,603건` + `gemini_curated` `354건`: `gemini-4-hydrogen` 외부 LLM 라벨링, 사람 검수 아님, Train 전용) 및 `1:3`/`<= 18` 비율 상한 정제(`150건`)·`--frozen-splits` 재학습 |
+| **추론 가속비 (`Efficiency`)** | KcELECTRA 배치(`batch_size=64`) **`약 420건/s`** (요청 단위 `gemma4:12b-it-qat` `think=False` 10건 실측 중앙값 `1.878s/건` 대비 **수백 배**, 측정 조건 상이; 정밀 실측은 [audit_report.md](outputs/audit/audit_report.md) 참고) |
 | **실행 가치 (`Value`)** | 고신뢰(`conf>=0.70`) 부정/복합 리뷰 기준 위험 매장 **`4/31곳 (12.9%)`** (참고 `conf>=0.50`: `9/31곳`, 원시 `>=1건`: `24/31곳`; `--class-weights` 미사용 시 `0/31곳`으로 소수 클래스 탐지력 상실) |
 
 > [!NOTE]
 > **성능 수치 해석 시 반드시 알아야 할 4가지 단서 (Caveats)**
-> 1. **실버 라벨(Silver Label) & 고정 분할(`Test=323`) 구성**: 테스트 정답은 사람이 직접 단 골드 라벨이 아니라 교사 LLM이 생성한 자동 라벨이므로 "교사-학생 일치도"에 가깝습니다. `Val=322건`·`Test=323건`은 `--frozen-splits`로 동일 ID를 유지한 채 학습셋(`train=3,422건`)만 확장(`3,917건` = `think=False` `1,960` + `--think` `1,603` + 검수 실리뷰 `354`, 기존 `2,541건` 대비 `+1,376건`)하고 <strong>`1:3` / `<= 18` 비율 상한 합성 증강 `150건`</strong>만 혼합했습니다.
-> 2. **`MCC`·`ECE`의 다수 클래스 편중 & 집계 차이**: 전체 정확도 `95.77%`, `Mean MCC 0.8322`, 10-bin `ECE 0.0421`은 표본의 대다수인 `not_mentioned`가 지배합니다(예: `cleanliness` 부정·복합 F1이 모두 `0.0000`이어도 `MCC=0.9132`). 또한 `Macro-F1`은 표본 0건 클래스를 `0점`으로 포함해 평균하고(`0.5363`), `Balanced Accuracy`는 실제 등장한 클래스 재현율만 평균하므로(`68.52%`) 두 지표의 집계 기준이 다릅니다.
-> 3. **소수 클래스 탐지 손실 대 보정 트레이드오프**: `--class-weights` 미사용 시 `ECE=0.0139`·`Macro-F1=0.5604`였으나 고신뢰 위험 매장이 `0/31곳`으로 떨어졌고, `--class-weights` 적용 시 `Value`가 `4/31곳`(`conf>=0.50` 기준 `9/31곳`)으로 회복된 대신 `ECE=0.0421`·`Macro-F1=0.5363`으로 맞바꿈(trade-off)이 발생했습니다.
-> 4. **비교 조건이 다른 가속비 & 실행 간 변동**: 가속비(`약 840배`)는 비-`+think` LLM(`2.0초/건`)이 1건씩 순차 추론한 속도와 ELECTRA가 64건씩 묶어(Batch=64) 추론한 속도(`약 420건/s`)를 비교한 수치입니다. GPU 배치 추론 속도는 실행마다 소폭 변동하므로, 최신 실행의 정밀 실측값(`420.39 rev/s`, `840.8x`)은 [audit_report.md](outputs/audit/audit_report.md)에 기록합니다.
+> 1. **실버 라벨(Silver Label) & 고정 분할(`Test=323`) 구성**: 테스트 정답은 사람이 직접 단 골드 라벨이 아니라 교사 LLM이 생성한 자동 라벨이므로 "교사-학생 일치도"에 가깝습니다(`Test=323`은 `gemma4:12b-it-qat` `250건` + `...+think` `73건` 혼합, `gemini_curated` `0건`). `Val=322건`·`Test=323건`은 `--frozen-splits`로 동일 ID를 유지한 채 학습셋(`train=3,422건`)만 확장(`3,917건` = `think=False` `1,960` + `--think` `1,603` + `gemini_curated` `354` (`gemini-4-hydrogen` 외부 LLM 라벨링, 사람 검수 아님, Train 전용), 기존 `2,541건` 대비 `+1,376건`)하고 <strong>`1:3` / `<= 18` 비율 상한 합성 증강 `150건`</strong>만 혼합했습니다.
+> 2. **`MCC`·`ECE`의 다수 클래스 편중 & 집계 차이**: 전체 정확도 `95.77%`, `Mean MCC 0.8322`, 10-bin `ECE 0.0421`은 속성별 다중클래스 지표를 평균할 때 표본의 대다수인 `not_mentioned` 영향으로 희소 클래스 부진이 묻힙니다(예: `cleanliness` 부정·복합 F1이 모두 `0.0000`이어도 `MCC=0.9132`). 또한 `Macro-F1`은 표본 0건 클래스를 `0점`으로 포함해 평균하고(`0.5363`), `Balanced Accuracy`는 실제 등장한 클래스 재현율만 평균하므로(`68.52%`) 두 지표의 집계 기준이 다릅니다.
+> 3. **보정 대 탐지 트레이드오프 & 단일 시드(`--seed 42`)**: `--class-weights` 미사용 시 `ECE=0.0139`·`Macro-F1=0.5604`였으나 고신뢰 위험 매장이 `0/31곳`으로 떨어졌고, `--class-weights` 적용 시 `Value`가 `4/31곳`(`conf>=0.50` 기준 `9/31곳`)으로 회복된 대신 `ECE=0.0421`·`Macro-F1=0.5363`으로 변했습니다(단, 사후 보정 기법 등으로 별도 조정 가능하며 단일 시드 `--seed 42` 기반 결과입니다).
+> 4. **비교 조건이 다른 가속비 & 요청 단위 실측값**: 가속비(`수백 배`)는 순차 LLM 추론과 ELECTRA 배치 추론(`Batch=64`, `약 420건/s`)을 비교한 값입니다. `01_label_ollama.py` 요청 단위 `perf_counter`/`total_duration` 실측에서는 `think=False`(10건 표본) 중앙값 **`1.878초/건`**(평균 `1.906초/건`, Ollama `total_duration` `1.877초/건`), `--think`(5건 표본, `num_ctx=8192`) 중앙값 **`16.830초/건`**(평균 `22.744초/건`, Ollama `total_duration` `16.828초/건`)이 측정되었습니다. 직전 감사 보고서의 `2.0초/건`(1초 해상도 타임스탬프 추정치)·`420.39 rev/s` 원시 실측값은 [audit_report.md](outputs/audit/audit_report.md)에 기록되어 있습니다.
 
-### 3.1 추론 모드(`--think`) 적용 평가: 이번 실행에서 관찰된 변화와 한계점
+### 3.1 추론 모드(`--think`) 적용 평가: 동일 테스트셋(`323건`) 변화와 한계점
 
-| 구분 | 핵심 관찰 내용 | 근거 수치 (`eval_report.json` / `audit_report.md`) |
-|------|----------------|---------------------------------------------------|
-| **관찰된 강점** | **재현 가능한 고정 분할·속도·비율 상한 파이프라인**: `--frozen-splits`, `1:3`/`<= 18` 상한(`150건`), `--public-md`가 코드와 1:1 일치하며 경량 학생 모델 가속 확인 | `test=323` 기준 **4클래스 `Macro-F1` `0.5363`** (등장 상한 `0.6283`), **`Balanced Accuracy` `68.52%`**, `Accuracy` `95.77%`, **`약 420건/s` (`약 840배`)** |
-| **관찰된 강점** | **주요 부정 포착 및 `--class-weights` 위험 탐지 회복**: `kindness` 부정(`0.6667`), `price` 부정(`0.4000`), `taste` 부정(`0.3333`) 포착 및 위험 매장 `4/31곳` 회복 | `empty_thinking_count = 0` (`287건` 기준 `88.15%` 일치), `conf>=0.70` 위험 매장 `4/31곳` (`conf>=0.50`: `9/31곳`, 원시 `24/31곳`) |
-| **관찰된 강점** | **무결성·추적성 확보**: 체크포인트 해시 기록, 분할 누수 0건, 홀드아웃 불일치율 분리 집계 | `checkpoint_hash=666df9e889e4`, `fk_err=0`, `split_overlap=0`, 홀드아웃 불일치율 `18.9%` (전체 `13.9%`) |
+| 구분 | 핵심 관찰 내용 | 근거 수치 (`eval_report.json` / `eval_report.pre_021.json`) |
+|------|----------------|-------------------------------------------------------------|
+| **동일 분할(`test=323`) 변화** | **`021` 이전 대비 소수 클래스 지표 하락 (`--seed 42`)**: 라벨 확장 및 `--class-weights` 재학습 후 `021` 이전(`Macro-F1 0.6197` / `Bal-Acc 76.19%`) 대비 전체 Macro-F1이 하락함 | `test=323` 기준 **4클래스 `Macro-F1` `0.5363`** (등장 클래스 기준(present-only) `0.6283`), **`Balanced Accuracy` `68.52%`**, `Accuracy` `95.77%`, **`약 420건/s` (`수백 배`)** |
+| **관찰된 지표** | **주요 부정 포착 및 `--class-weights` 위험 탐지 회복**: `kindness` 부정(`0.6667`), `price` 부정(`0.4000`), `taste` 부정(`0.3333`) 포착 및 위험 매장 `4/31곳` 회복 | `empty_thinking_count = 0` (`287건` 기준 `88.15%` 일치), `conf>=0.70` 위험 매장 `4/31곳` (`conf>=0.50`: `9/31곳`, 원시 `24/31곳`) |
+| **무결성·추적성** | **체크포인트 해시 기록, 분할 누수 0건, 홀드아웃 불일치율 분리 집계** | `checkpoint_hash=666df9e889e4`, `fk_err=0`, `split_overlap=0`, 홀드아웃 불일치율 `18.9%` (전체 `13.9%`) |
 | **한계점** | **극희소 표본(`n<10`) 및 `0.0` F1 슬롯 잔존**: 테스트셋(`323건`) 내 부정 `14건`·복합 `6건`뿐이라 표본 1~4건 변동에도 F1이 크게 흔들리며 일부 슬롯은 `0.0`임 | `portion` 부정(`4건`), `cleanliness` 부정(`1건`)·복합(`1건`), `taste` 복합(`4건`), `atmosphere` 복합(`1건`) 및 3개 `mixed`(`0건`) F1 `0.0000`, `slots<30 = 12` (`readiness_tier=insufficient`) |
-| **한계점** | **실버 라벨 상한 & 다수 클래스 지배**: `MCC 0.8322`는 다수 클래스가 좌우하며 소수 클래스 정밀도·보정(`ECE=0.0421`) 개선이 추가 필요 | 전체 `3,917건` 유효 라벨(`think=False` `1,960` + `--think` `1,603` + 검수 `354`), 절대 정확도는 사람 골드 라벨 검수 필요 |
+| **한계점** | **실버 라벨 상한 & 다수 클래스 지배**: 속성별 `MCC 0.8322` 평균은 다수 클래스 영향으로 희소 클래스 부진이 묻히며 사람 골드 검수가 필요함 | 전체 `3,917건` 유효 라벨(`think=False` `1,960` + `--think` `1,603` + `gemini_curated` `354`), `Test=323`은 `250`+`73` 혼합 |
 
 ### 3.2 한계 극복을 위한 우선순위 개선 방안
 
@@ -105,13 +105,13 @@ flowchart TD
 | **가상일식 달빛카츠** | 맛(`6`), 가격(`4`), 분위기(`3`) | 위생(`부정 5`), 친절(`부정 5`), 양(`부정 3`) |
 | **가상초밥 은하수스시** | 분위기(`5`), 맛(`5`), 친절(`5`) | 위생(`부정 4`), 맛(`부정 5`), 친절(`복합 4`) |
 
-### 3.3 의도적 범위 제외 및 타당성 (Scope Boundaries & Rationale)
+### 3.4 의도적 범위 제외 및 타당성 (Scope Boundaries & Rationale)
 
 외부 검토에서 제안된 항목 중 아래 두 가지는 **교안의 교육 목적과 범위**를 기준으로 의도적으로 기본 구현에서 제외했습니다.
 
 | 제외 항목 | 제외 근거 및 타당성 |
 |---|---|
-| **완성 모델 절대 정확도 80–90% 목표 설정** | 본 교안은 **전이학습·지식 증류(`약 420건/s`, `약 840배` 가속)** 파이프라인이 실제로 작동함을 보여주는 것이 목적이며, 도메인 특화 데이터 확충·하이퍼파라미터 튜닝을 통한 고성능 달성은 훈련생이 직접 수행할 프로젝트 목표입니다. |
+| **완성 모델 절대 정확도 80–90% 목표 설정** | 본 교안은 **전이학습·지식 증류(순차 LLM 대비 배치 추론 수백 배 가속)** 파이프라인이 실제로 작동함을 보여주는 것이 목적이며, 도메인 특화 데이터 확충·하이퍼파라미터 튜닝을 통한 고성능 달성은 훈련생이 직접 수행할 프로젝트 목표입니다. |
 | **100~200건 사람 골드 도전 세트 / 불일치 검수 필수 게이트화** | `08_compare_think_mode.py`가 이미 `disagreements_for_review.csv` (`*_gold` 컬럼)를 생성하므로, 사람 골드 라벨 검수는 파이프라인 차단 게이트가 아닌 **수업 권장 실습 활동**으로, 희소 클래스 도전 세트 구축은 **훈련생 심화 과제**로 남겨두는 것이 교육적으로 적절합니다. |
 
 > 상세한 속성별 F1 표, 실행 커맨드, 그리고 `--class-weights` 사용/미사용 보정-탐지 트레이드오프 비교표는 [8단계: 추론 모드 비교 (`docs/08_compare_think_mode.md`)](docs/08_compare_think_mode.md#53-보정과-탐지의-맞바꿈-실습---class-weights-사용-vs-미사용-비교)에서 확인할 수 있습니다.
@@ -218,7 +218,17 @@ uv run python -m unittest discover -s tests -v
 
 ---
 
+## AI 활용 및 감사 표기 (AI Tooling & Credits)
+
+본 교안은 인간 작성자·유지관리자의 기획과 검증 아래, 아래와 같이 AI 도구를 보조 수단으로 활용했습니다(AI 모델은 GitHub `Contributors`에 등재하지 않고 역할을 분리 표기합니다).
+
+- **교안·코드 작성 보조**: `Gemini 4 Hydrogen`
+- **외부 비판 감사 기준 검증**: `Claude Opus 5.5` (`2026-12-15` 외부 비판 감사 반영)
+- **실버 라벨링**: `gemma4:12b-it-qat` (로컬 Ollama `think=False` / `--think`), `gemini-4-hydrogen` (`gemini_curated 354건`, Train 전용)
+
+---
+
 ## 라이선스 및 이용 조건
 
-- 본 프로젝트는 **[MIT License](LICENSE)** 를 기반으로 **교육·학습 목적의 자유 이용**이 허용됩니다.
+- 본 프로젝트는 교육·학습·연구 목적으로 제작되었으며, **[MIT License](LICENSE)** 조건에 따라 누구나 자유롭게 열람, 복제, 수정, 활용할 수 있습니다.
 - 본 자료와 코드는 **"있는 그대로"(AS-IS)** 로 배포되며, **어떠한 보증(Warranty)이나 지속적인 유지보수(Maintenance)·기술 지원도 제공하지 않습니다.**

@@ -712,6 +712,96 @@ class TestAuditMvp(unittest.TestCase):
                 f"{fname} has only {kr_comments} Korean comment lines (expected >= {min_lines})",
             )
 
+    def test_01_latency_telemetry_preserves_tuple_contract(self) -> None:
+        pipeline_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        spec01 = importlib.util.spec_from_file_location("m01", os.path.join(pipeline_dir, "01_label_ollama.py"))
+        m01 = importlib.util.module_from_spec(spec01)
+        spec01.loader.exec_module(m01)
+        fake_resp = mock.Mock()
+        fake_resp.raise_for_status.return_value = None
+        fake_resp.json.return_value = {
+            "total_duration": 2_500_000_000,
+            "message": {
+                "content": json.dumps({a: "not_mentioned" for a in ASPECTS}),
+                "thinking": "reasoning",
+            },
+        }
+        latency_out: dict = {}
+        with mock.patch.object(m01.requests, "post", return_value=fake_resp):
+            lbls, t_len = m01.call_ollama_label(
+                "http://localhost:11434",
+                "gemma4:12b-it-qat",
+                "음식이 맛있어요",
+                2048,
+                think=True,
+                return_meta=True,
+                latency_out=latency_out,
+            )
+        self.assertEqual(set(lbls.keys()), set(ASPECTS))
+        self.assertEqual(t_len, len("reasoning"))
+        self.assertIn("wall_s", latency_out)
+        self.assertAlmostEqual(latency_out["total_duration_s"], 2.5, places=3)
+
+    def test_fallback_split_excludes_synthetic_from_val_test(self) -> None:
+        from absa_common import split_train_val_test_safe
+
+        lbls = {a: "positive" if a == "taste" else "not_mentioned" for a in ASPECTS}
+        records = [
+            {"review_id": f"real_{i}", "selection_source": "prioritized", "is_synthetic": False, "labels": lbls}
+            for i in range(6)
+        ] + [
+            {"review_id": f"syn_{i}", "selection_source": "random", "is_synthetic": True, "labels": lbls}
+            for i in range(10)
+        ]
+        tr, va, te = split_train_val_test_safe(records, seed=42)
+        self.assertTrue(all(not r.get("is_synthetic", False) for r in va))
+        self.assertTrue(all(not r.get("is_synthetic", False) for r in te))
+        self.assertEqual(sum(1 for r in tr if r.get("is_synthetic", False)), 10)
+        with self.assertRaises(ValueError):
+            split_train_val_test_safe(records[:2] + records[6:], seed=42)
+
+    def test_08_exclude_split_defaults_to_test(self) -> None:
+        pipeline_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        spec08 = importlib.util.spec_from_file_location("m08", os.path.join(pipeline_dir, "08_compare_think_mode.py"))
+        m08 = importlib.util.module_from_spec(spec08)
+        spec08.loader.exec_module(m08)
+        with mock.patch.object(sys, "argv", ["08_compare_think_mode.py"]):
+            args = m08.parse_args()
+        self.assertEqual(args.exclude_split, "test")
+
+        db_path = os.path.join(self.tmp.name, "test08_def.db")
+        split_path = os.path.join(self.tmp.name, "split08_def.json")
+        cand_path = os.path.join(self.tmp.name, "cand08_def.txt")
+        with open(split_path, "w", encoding="utf-8") as f:
+            json.dump({"train": ["r1"], "val": [], "test": ["r2"]}, f)
+        init_db(db_path)
+        conn = get_connection(db_path)
+        try:
+            upsert_restaurants(conn, [{"place_id": "p1", "restaurant_name": "가상식당"}])
+            upsert_reviews(
+                conn,
+                [
+                    {"review_id": "r1", "place_id": "p1", "text": "맛이 별로예요 실망입니다", "selection_source": "prioritized", "priority_score": 15.0},
+                    {"review_id": "r2", "place_id": "p1", "text": "너무 불친절하고 최악이에요", "selection_source": "prioritized", "priority_score": 15.0},
+                ],
+            )
+            hashes = {r["review_id"]: r["text_hash"] for r in conn.execute("SELECT review_id, text_hash FROM reviews").fetchall()}
+            upsert_review_labels(
+                conn,
+                [
+                    {"review_id": "r1", "labels": {a: "negative" for a in ASPECTS}, "model": "gemma4:12b-it-qat", "labeled_text_hash": hashes["r1"]},
+                    {"review_id": "r2", "labels": {a: "negative" for a in ASPECTS}, "model": "gemma4:12b-it-qat", "labeled_text_hash": hashes["r2"]},
+                ],
+            )
+            conn.execute("UPDATE reviews SET selection_source = 'prioritized', priority_score = 15.0")
+            conn.commit()
+            cnt = m08.export_relabel_candidates(conn, cand_path, split_ids_path=split_path, limit=10)
+            self.assertEqual(cnt, 1)
+            with open(cand_path, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read().strip(), "r1")
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

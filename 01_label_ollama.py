@@ -9,7 +9,9 @@
 import argparse
 import json
 import os
+import statistics
 import sys
+import time
 from typing import Any, Dict, List, Optional, Set
 
 import requests
@@ -127,6 +129,7 @@ def call_ollama_label(
     timeout: int = 240,
     think: bool = False,
     return_meta: bool = False,
+    latency_out: Optional[Dict[str, float]] = None,
 ) -> Any:
     """Send a single review to Ollama /api/chat with JSON schema enforcement."""
     url = f"{ollama_url.rstrip('/')}/api/chat"
@@ -142,10 +145,18 @@ def call_ollama_label(
             {"role": "user", "content": f"Review:\n{review_text}"},
         ],
     }
-    # 로컬 Ollama /api/chat API를 호출해 6속성 감성 라벨 JSON을 받아옵니다.
+    # 로컬 Ollama /api/chat API를 호출해 6속성 감성 라벨 JSON을 받아오고 요청 단위 지연을 계측합니다.
+    t0 = time.perf_counter()
     resp = requests.post(url, json=payload, timeout=timeout)
     resp.raise_for_status()
-    msg = resp.json().get("message", {})
+    wall_s = time.perf_counter() - t0
+    resp_json = resp.json()
+    if latency_out is not None:
+        latency_out["wall_s"] = wall_s
+        raw_dur = resp_json.get("total_duration")
+        if isinstance(raw_dur, (int, float)) and raw_dur >= 0:
+            latency_out["total_duration_s"] = float(raw_dur) / 1e9
+    msg = resp_json.get("message", {})
     content = msg.get("content", "")
     thinking = str(msg.get("thinking") or "")
     parsed = json.loads(content)
@@ -276,11 +287,14 @@ def main() -> None:
     success_count = 0
     fail_count = 0
     empty_thinking_count = 0
+    wall_latencies: List[float] = []
+    ollama_durations: List[float] = []
 
     # 대기 중인 리뷰를 하나씩 순회하며 Ollama로 라벨링합니다.
     for rec in tqdm(pending, desc=f"Labeling ({active_model}{'+think' if args.think else ''})"):
         labels: Optional[Dict[str, str]] = None
         thinking_len = 0
+        req_latency: Dict[str, float] = {}
         # 네트워크 오류나 JSON 파싱 실패 시 최대 3회까지 재시도합니다.
         for attempt in range(1, args.max_retries + 1):
             try:
@@ -292,6 +306,7 @@ def main() -> None:
                     timeout=timeout,
                     think=args.think,
                     return_meta=True,
+                    latency_out=req_latency,
                 )
                 break
             except (requests.RequestException, json.JSONDecodeError, ValueError) as exc:
@@ -330,6 +345,10 @@ def main() -> None:
             finally:
                 conn.close()
             success_count += 1
+            if "wall_s" in req_latency:
+                wall_latencies.append(req_latency["wall_s"])
+            if "total_duration_s" in req_latency:
+                ollama_durations.append(req_latency["total_duration_s"])
         else:
             fail_count += 1
 
@@ -337,6 +356,17 @@ def main() -> None:
         f"[Done] Labeled {success_count} reviews, failed {fail_count}. "
         f"Saved to: {args.db}"
     )
+    if wall_latencies:
+        dur_part = (
+            f", ollama_total_median={statistics.median(ollama_durations):.3f}s"
+            if ollama_durations
+            else ""
+        )
+        print(
+            f"[Latency] requests={len(wall_latencies)}, "
+            f"wall_median={statistics.median(wall_latencies):.3f}s, "
+            f"wall_mean={statistics.fmean(wall_latencies):.3f}s{dur_part}"
+        )
     if args.think and empty_thinking_count > 0:
         print(
             f"[WARNING] --think was enabled, but {empty_thinking_count}/{success_count} "

@@ -60,7 +60,7 @@ uv run 08_compare_think_mode.py --db data/absa.db --split-ids outputs/model/spli
 
 ### 5.2 학생 모델(KcELECTRA) 평가: 이번 실행에서 관찰된 변화와 한계점
 - **관찰된 강점**:
-  - **재현 가능한 고정 분할·속도·위험 탐지 회복**: `test=323` 기준(`--frozen-splits --class-weights`) **4클래스 `Macro-F1` `0.5363`** (등장 상한 `0.6283`), **`Balanced Accuracy` `68.52%`**, `Mean MCC` `0.8322`(다수 클래스 지배), `Accuracy` `95.77%`, 10-bin `ECE` `0.0421`를 기록했으며, 경량 학생 모델(`426.4건/s`, `batch_size=64`, 비-`+think` LLM 대비 `852.8배`)로 대규모 리뷰를 빠르게 처리합니다.
+  - **재현 가능한 고정 분할·속도·위험 탐지 회복**: `test=323` 기준(`--frozen-splits --class-weights`) **4클래스 `Macro-F1` `0.5363`** (등장 상한 `0.6283`), **`Balanced Accuracy` `68.52%`**, `Mean MCC` `0.8322`(다수 클래스 지배), `Accuracy` `95.77%`, 10-bin `ECE` `0.0421`를 기록했으며, 경량 학생 모델(`약 420건/s`, `batch_size=64`, 비-`+think` LLM 대비 `약 840배`, 실행별 정밀 실측은 [audit_report.md](../outputs/audit/audit_report.md) 참고)로 대규모 리뷰를 빠르게 처리합니다.
   - **주요 부정 포착 및 위험 매장 탐지**: `kindness` 부정 `0.6667` (`4건, n<10`), `price` 부정 `0.4000` (`1건, n<10`), `taste` 부정 `0.3333` (`1건, n<10`), `conf>=0.70` 위험 매장 `4/31곳` (`conf>=0.50`: `9/31곳`, 원시 `24/31곳`; `--class-weights` 미사용 시 `0/31곳` 대비 탐지력 회복)
   - **무결성·추적성**: `checkpoint_hash=666df9e889e4`, `fk_err=0`, `summary_mismatch=0`, `synthetic_in_db=0`, `split_overlap=0`, 홀드아웃 불일치율(`18.9%`)과 전체 불일치율(`13.9%`) 분리 집계
 - **한계점**:
@@ -69,8 +69,19 @@ uv run 08_compare_think_mode.py --db data/absa.db --split-ids outputs/model/spli
   - **데이터 준비 등급 미달**: 전체 유효 라벨 `3,917건`(`think=False` `1,960` + `--think` `1,603` + 검수 실리뷰 `354`) 중 `slots<30 = 12`, `slots<100 = 12`로 **`readiness_tier = insufficient`** 상태가 유지됩니다.
   - **실버 라벨 상한 & 다수 클래스 지배**: 테스트 정답 역시 교사 LLM 실버 라벨이므로 절대 정확도가 아니라 교사-학생 일치도를 측정한 값이며, `MCC 0.8322`는 다수 클래스(`not_mentioned`)가 좌우합니다.
 
-### 5.3 의도적 범위 제외 및 타당성 (Scope Boundaries & Rationale)
-- **절대 정확도 80–90% 목표 미설정**: 본 교안은 전이학습·지식 증류 파이프라인의 구조와 효율(`426.4건/s`, `852.8배`)을 보여주는 교육용 프로젝트이며, 정확도를 80–90%까지 끌어올리는 고도화는 훈련생이 직접 프로젝트를 수행하며 달성할 목표입니다.
+### 5.3 보정과 탐지의 맞바꿈 실습 (`--class-weights` 사용 vs 미사용 비교)
+
+동일한 고정 분할(`--frozen-splits`, `Train=3,422 / Val=322 / Test=323`)에서 `--class-weights` 옵션 유무에 따른 **확률 보정(`ECE`) 대 소수 클래스 위험 탐지(`Value`) 트레이드오프**를 나란히 비교한 기준표입니다.
+
+| 설정 (`Setting`) | 실행 명령 (`CLI`) | 체크포인트 해시 | `Macro-F1` | `Bal-Acc` | `MCC` | `10-bin ECE` | `Value (conf>=0.70)` | `Value (conf>=0.50)` |
+|---|---|---|---|---|---|---|---|---|
+| **`--class-weights` 사용 (기본 권장)** | `uv run 02_train_electra.py --db data/absa.db --augment-input outputs/augmented_reviews.jsonl --frozen-splits outputs/model/split_ids.json --class-weights --epochs 10 --seed 42` | `666df9e889e4` | `0.5363` | `68.52%` | `0.8322` | `0.0421` | `4/31곳` | `9/31곳` |
+| **`--class-weights` 미사용 (대조군)** | `uv run 02_train_electra.py --db data/absa.db --augment-input outputs/augmented_reviews.jsonl --frozen-splits outputs/model/split_ids.json --epochs 10 --seed 42` | `e2f520eeff63` | `0.5604` | `65.81%` | `0.8548` | `0.0139` | `0/31곳` *(직전 `03` DB 실행 기준)* | `미집계` *(당시 `conf>=0.70`만 기록)* |
+
+- **실습 포인트**: `--class-weights`를 끄면 다수 클래스 중심 보정(`ECE=0.0139`)과 `Macro-F1`(`0.5604`)은 소폭 높아지지만 소수 클래스 확신도가 떨어져 고신뢰 위험 매장이 `0/31곳`이 됩니다. 반대로 `--class-weights`를 켜면 `Bal-Acc`(`68.52%`)와 위험 매장 탐지(`4/31곳`, `conf>=0.50` `9/31곳`)가 회복되는 대신 `ECE`가 `0.0421`로 상승하는 맞바꿈이 일어납니다. (원시 감사 실행 지표는 [audit_report.md](../outputs/audit/audit_report.md) 참고)
+
+### 5.4 의도적 범위 제외 및 타당성 (Scope Boundaries & Rationale)
+- **절대 정확도 80–90% 목표 미설정**: 본 교안은 전이학습·지식 증류 파이프라인의 구조와 효율(`약 420건/s`, `약 840배`)을 보여주는 교육용 프로젝트이며, 정확도를 80–90%까지 끌어올리는 고도화는 훈련생이 직접 프로젝트를 수행하며 달성할 목표입니다.
 - **사람 골드 도전 세트(100~200건) 및 불일치 검수 필수 게이트 미포함**: `disagreements_for_review.csv` (`*_gold` 컬럼)가 이미 준비되어 있으므로, 골드 라벨 검수는 **수업 권장 실습 활동**(2인 1조)으로, 도전 세트 구축은 **심화 과제**로 활용합니다.
 
 ---

@@ -1,5 +1,9 @@
 """Prioritize negative/mixed reviews for labeling and optionally augment sparse training slots."""
 
+# [5단계: 60:40 우선 선별 및 합성 증강] 05_prioritize_and_augment.py
+# - 역할: (1) 부정/대조 단서 60% + 무작위 기준선 40% 비율로 priority_score를 마킹,
+#         (2) 극희소(negative/mixed) 슬롯용 학습 전용 합성 데이터를 생성합니다.
+
 import argparse
 import hashlib
 import json
@@ -24,6 +28,7 @@ from absa_db import (
     update_priority_scores,
 )
 
+# 한국어 리뷰에서 불만(부정) 또는 장단점 공존(복합)을 강하게 시사하는 단서 키워드 목록
 NEGATIVE_MIXED_CUES = (
     "아쉽",
     "별로",
@@ -79,11 +84,13 @@ AUGMENT_SCHEMA = {
 }
 
 
+# [단서 점수화] 한국어 불만/대조 표현(NEGATIVE_MIXED_CUES) 포함 개수를 셉니다.
 def score_negative_mixed(text: str) -> int:
     """Count complaint/contrast cues in a Korean review text."""
     return sum(1 for cue in NEGATIVE_MIXED_CUES if cue in text)
 
 
+# [60:40 선별] 우선순위 후보 60% + 무작위 기준선 40%를 뽑아 DB priority_score에 기록합니다.
 def run_prioritize(
     db_path: str,
     target_total: int,
@@ -94,6 +101,7 @@ def run_prioritize(
     init_db(db_path)
     conn = get_connection(db_path)
     try:
+        # DB에서 아직 라벨링되지 않았거나 stale 상태인 리뷰 전체를 가져옵니다.
         reviews = get_pending_reviews(conn, limit=None, include_stale=True)
         if not reviews:
             update_priority_scores(conn, {})
@@ -101,13 +109,16 @@ def run_prioritize(
             return
 
         for r in reviews:
+            # 각 리뷰에 불만/대조 단서가 몇 개 포함되었는지 점수를 매깁니다.
             r["neg_score"] = score_negative_mixed(r["text"])
 
         random.seed(seed)
+        # 분포 왜곡을 막기 위해 목표 배치의 40%는 무작위 기준선으로 먼저 뽑습니다.
         n_random = min(len(reviews), max(1, int(round(target_total * random_ratio))))
         random_pool = random.sample(reviews, n_random)
         random_ids = {r["review_id"] for r in random_pool}
 
+        # 나머지 리뷰 중 불만 단서 점수가 높은 상위 60%를 우선 후보로 뽑습니다.
         remaining = [r for r in reviews if r["review_id"] not in random_ids]
         remaining.sort(key=lambda x: x["neg_score"], reverse=True)
         n_prio = max(0, min(len(remaining), target_total - len(random_pool)))
@@ -119,6 +130,7 @@ def run_prioritize(
         for r in random_pool:
             scores[r["review_id"]] = 1.0
 
+        # 선별된 60:40 배치에만 양수 점수를 기록해 01단계가 LIMIT로 그대로 가져가게 합니다.
         update_priority_scores(conn, scores)
         print(
             f"[Prioritize] Marked {len(scores)} pending reviews in {db_path} "
@@ -144,6 +156,7 @@ def _char_ngrams(norm_text: str, n: int = 3) -> Set[str]:
     return {norm_text[i : i + n] for i in range(len(norm_text) - n + 1)}
 
 
+# [중복 방지] 문자 3-gram Jaccard 유사도(기본 0.80 이상)로 유사한 합성 문장 생성을 걸러냅니다.
 def _is_near_duplicate(
     norm_text: str, existing_ngrams: List[Set[str]], threshold: float = 0.80
 ) -> bool:
@@ -159,6 +172,7 @@ def _is_near_duplicate(
     return False
 
 
+# [합성 증강] 희소 negative/mixed 슬롯을 채우는 학습 전용 리뷰를 생성하고 완료 시 Ollama VRAM을 언로드합니다.
 def run_augment(
     db_path: str,
     augment_out: str,
@@ -185,6 +199,7 @@ def run_augment(
         print(f"[Augment] No non-stale labeled reviews found in {db_path}.")
         return
 
+    # --frozen-splits가 주어지면 검증/테스트셋 ID를 제외한 Train 실데이터만 기준으로 부족분과 샷 예시를 계산합니다.
     holdout_ids: Set[str] = set()
     if frozen_splits and os.path.exists(frozen_splits):
         sp = load_json(frozen_splits)
@@ -202,6 +217,7 @@ def run_augment(
         print(f"[ERROR] Neither {primary_model} nor {fallback_model} is installed in Ollama.")
         sys.exit(1)
 
+    # 목표치(target_per_slot)와 비율 상한(실데이터 0건이면 18건, 그 외 실데이터의 3배)을 기준으로 부족 슬롯을 골라냅니다.
     sparse_slots = []
     for aspect in ASPECTS:
         for lbl in ("negative", "mixed"):
@@ -277,6 +293,7 @@ def run_augment(
                 txt = mask_pii(str(obj.get("text", "")).strip())
                 norm_txt = _normalize_text(txt)
                 labels = obj.get("labels", {})
+                # 빈 문장, 중복 문장, 유사 문장(Jaccard >= 0.80), 목표 감성과 어긋난 생성 결과는 즉시 버립니다.
                 if (
                     not txt
                     or norm_txt in seen_texts
@@ -304,6 +321,7 @@ def run_augment(
                 continue
 
     print(f"[Augment] Generated {generated} train-only synthetic reviews -> {augment_out}")
+    # 합성 증강 완료 후 Ollama VRAM을 해제(keep_alive=0)해 다음 학습 OOM을 방지합니다.
     if unload_after:
         try:
             requests.post(
@@ -367,6 +385,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# [진입점] --mode(prioritize/augment/both)에 따라 우선 선별 또는 합성 증강을 실행합니다.
 def main() -> None:
     """Run prioritization and/or train-only augmentation."""
     args = parse_args()

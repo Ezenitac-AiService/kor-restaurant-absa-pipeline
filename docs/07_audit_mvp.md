@@ -51,7 +51,7 @@ flowchart TD
 | 9 | **학습 난이도 (`Learning Difficulty`)** | ML 클래스 불균형 + 파이썬 AST 코드 복잡도 + **성능×최신성×교안 난이도 3자 절충표** |
 
 > [!NOTE]
-> 최신 감사(`audit_report.md`)에서는 `holdout` 불일치율(`17.4%`), `conf >= 0.70` 위험 매장(`15/31곳`, `48.4%`), 그리고 희소 슬롯 부족(`slots<30 = 12`, `readiness_tier = insufficient`)이 함께 진단됩니다. 평가의 좋은 점·한계점 및 단계별 개선 가이드는 [8단계 추론 모드 비교 (`08_compare_think_mode.md`)](08_compare_think_mode.md)를 참고하세요.
+> 최신 감사(`audit_report.md`)에서는 `holdout` 불일치율(`18.9%`), `conf >= 0.70` 위험 매장(`4/31곳`, `12.9%`; `conf >= 0.50` 참고치 `9/31곳`), 그리고 희소 슬롯 부족(`slots<30 = 12`, `readiness_tier = insufficient`)이 함께 진단됩니다. 평가의 좋은 점·한계점 및 단계별 개선 가이드는 [8단계 추론 모드 비교 (`08_compare_think_mode.md`)](08_compare_think_mode.md)를 참고하세요.
 
 ---
 

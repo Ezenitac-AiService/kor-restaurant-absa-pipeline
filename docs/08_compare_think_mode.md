@@ -43,6 +43,8 @@ uv run 08_compare_think_mode.py --split-ids outputs/model/split_ids.json --split
 uv run 08_compare_think_mode.py --split-ids outputs/model/split_ids.json --split test
 
 # 3) 선별 --think 재라벨링 후보 500건 추출 (불일치 -> 우선선별 -> 부정단서 순, --exclude-split test 선택 가능)
+#    참고: 내부 운영 DB의 실제 review_id 목록 파일은 비공개 데이터 보호를 위해 공개 저장소에서 제외되었으며,
+#    훈련생은 자신의 DB에서 아래 명령으로 재라벨링 후보 ID 목록을 직접 생성합니다.
 uv run 08_compare_think_mode.py --db data/absa.db --split-ids outputs/model/split_ids.json --exclude-split test --export-relabel-candidates outputs/teacher2/relabel_candidates.txt --candidate-limit 500
 ```
 
@@ -58,12 +60,12 @@ uv run 08_compare_think_mode.py --db data/absa.db --split-ids outputs/model/spli
 
 ### 5.2 학생 모델(KcELECTRA) 평가: 이번 실행에서 관찰된 변화와 한계점
 - **관찰된 강점**:
-  - **재현 가능한 고정 분할·속도·위험 탐지 회복**: `test=323` 기준(`--frozen-splits --class-weights`) **4클래스 `Macro-F1` `0.5363`** (등장 상한 `0.6283`), **`Balanced Accuracy` `68.52%`**, `Mean MCC` `0.8322`(다수 클래스 지배), `Accuracy` `95.77%`, `ECE` `0.0379`를 기록했으며, 경량 학생 모델(`426.4건/s`, `batch_size=64`, 비-`+think` LLM 대비 `852.8배`)로 대규모 리뷰를 빠르게 처리합니다.
+  - **재현 가능한 고정 분할·속도·위험 탐지 회복**: `test=323` 기준(`--frozen-splits --class-weights`) **4클래스 `Macro-F1` `0.5363`** (등장 상한 `0.6283`), **`Balanced Accuracy` `68.52%`**, `Mean MCC` `0.8322`(다수 클래스 지배), `Accuracy` `95.77%`, 10-bin `ECE` `0.0421`를 기록했으며, 경량 학생 모델(`426.4건/s`, `batch_size=64`, 비-`+think` LLM 대비 `852.8배`)로 대규모 리뷰를 빠르게 처리합니다.
   - **주요 부정 포착 및 위험 매장 탐지**: `kindness` 부정 `0.6667` (`4건, n<10`), `price` 부정 `0.4000` (`1건, n<10`), `taste` 부정 `0.3333` (`1건, n<10`), `conf>=0.70` 위험 매장 `4/31곳` (`conf>=0.50`: `9/31곳`, 원시 `24/31곳`; `--class-weights` 미사용 시 `0/31곳` 대비 탐지력 회복)
   - **무결성·추적성**: `checkpoint_hash=666df9e889e4`, `fk_err=0`, `summary_mismatch=0`, `synthetic_in_db=0`, `split_overlap=0`, 홀드아웃 불일치율(`18.9%`)과 전체 불일치율(`13.9%`) 분리 집계
 - **한계점**:
   - **학습셋 내 비율 상한 합성 증강**: `train=3,422건`에는 실데이터 외에 `1:3` / `<= 18` 비율 상한을 준수한 학습 전용 합성 증강 데이터 `150건`(`augmented_reviews.jsonl`)이 포함됩니다(`val=322`, `test=323`은 `--frozen-splits` 순수 실데이터).
-  - **극희소 표본(`n<10`) 및 `0.0` F1 슬롯**: 테스트셋(`323건`) 내 `negative` `14건`, `mixed` `6건`뿐이라 표본 1~4건 차이에도 지표가 크게 움직이며 `portion`·`cleanliness` 부정 및 3개 `mixed`(`0건`) F1이 `0.0000`입니다. (`--class-weights` 미사용 시 `ECE=0.0114`·`Macro-F1=0.5604`이나 `Value 0/31곳`으로 맞바꿈)
+  - **극희소 표본(`n<10`) 및 `0.0` F1 슬롯**: 테스트셋(`323건`) 내 `negative` `14건`, `mixed` `6건`뿐이라 표본 1~4건 차이에도 지표가 크게 움직이며 `portion`·`cleanliness` 부정 및 3개 `mixed`(`0건`) F1이 `0.0000`입니다. (`--class-weights` 미사용 시 10-bin `ECE=0.0139`·`Macro-F1=0.5604`이나 `Value 0/31곳`으로 맞바꿈)
   - **데이터 준비 등급 미달**: 전체 유효 라벨 `3,917건`(`think=False` `1,960` + `--think` `1,603` + 검수 실리뷰 `354`) 중 `slots<30 = 12`, `slots<100 = 12`로 **`readiness_tier = insufficient`** 상태가 유지됩니다.
   - **실버 라벨 상한 & 다수 클래스 지배**: 테스트 정답 역시 교사 LLM 실버 라벨이므로 절대 정확도가 아니라 교사-학생 일치도를 측정한 값이며, `MCC 0.8322`는 다수 클래스(`not_mentioned`)가 좌우합니다.
 

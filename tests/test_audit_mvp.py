@@ -3,9 +3,16 @@
 import importlib.util
 import json
 import os
+import re
 import sqlite3
+import sys
 import tempfile
 import unittest
+from unittest import mock
+
+import numpy as np
+import torch
+import torch.nn as nn
 
 from absa_common import ASPECTS
 from absa_db import (
@@ -384,6 +391,326 @@ class TestAuditMvp(unittest.TestCase):
             self.assertIn("confident_neg_mix_restaurants_050", val)
         finally:
             ro.close()
+
+    def test_frozen_splits_behavioral_lock_and_missing_id_error(self) -> None:
+        mod_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "02_train_electra.py"
+        )
+        spec = importlib.util.spec_from_file_location("train_electra_test", mod_path)
+        train_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(train_mod)
+
+        db_path = os.path.join(self.tmp.name, "frozen_test.db")
+        init_db(db_path)
+        conn = get_connection(db_path)
+        try:
+            upsert_restaurants(conn, [{"place_id": "p_frz", "restaurant_name": "고정분할식당"}])
+            revs = [
+                {
+                    "review_id": f"frz_{i}",
+                    "place_id": "p_frz",
+                    "restaurant_name": "고정분할식당",
+                    "text": f"음식이 깔끔하고 괜찮아요 {i}",
+                }
+                for i in range(12)
+            ]
+            upsert_reviews(conn, revs)
+            upsert_review_labels(
+                conn,
+                [
+                    {
+                        "review_id": f"frz_{i}",
+                        "labels": {a: "positive" if a == "taste" else "not_mentioned" for a in ASPECTS},
+                        "model": "gemma4:12b-it-qat",
+                        "selection_source": "random",
+                    }
+                    for i in range(12)
+                ],
+            )
+        finally:
+            conn.close()
+
+        frozen_path = os.path.join(self.tmp.name, "frozen_splits.json")
+        with open(frozen_path, "w", encoding="utf-8") as f:
+            json.dump({"val": ["frz_8", "frz_9"], "test": ["frz_10", "frz_11"]}, f)
+
+        class _DummyTok:
+            def __call__(self, texts, **kwargs):
+                bs = len(texts) if isinstance(texts, list) else 1
+                return {
+                    "input_ids": torch.ones((bs, 8), dtype=torch.long),
+                    "attention_mask": torch.ones((bs, 8), dtype=torch.long),
+                }
+
+        class _DummyModel(nn.Module):
+            def __init__(self, *args, **kwargs):
+                super().__init__()
+                self.w = nn.Parameter(torch.zeros((1, 4)))
+
+            def forward(self, input_ids, attention_mask):
+                bs = input_ids.size(0)
+                return {a: self.w.expand(bs, 4) for a in ASPECTS}
+
+        out_dir = os.path.join(self.tmp.name, "frozen_model_out")
+        argv = [
+            "02_train_electra.py",
+            "--db",
+            db_path,
+            "--output-dir",
+            out_dir,
+            "--epochs",
+            "1",
+            "--batch-size",
+            "4",
+            "--frozen-splits",
+            frozen_path,
+        ]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(
+            train_mod, "get_compute_device", return_value=torch.device("cpu")
+        ), mock.patch.object(
+            train_mod.AutoTokenizer, "from_pretrained", return_value=_DummyTok()
+        ), mock.patch.object(
+            train_mod, "MultiHeadElectraClassifier", _DummyModel
+        ):
+            train_mod.main()
+
+        with open(os.path.join(out_dir, "split_ids.json"), "r", encoding="utf-8") as f:
+            saved_splits = json.load(f)
+        self.assertEqual(saved_splits["val"], ["frz_8", "frz_9"])
+        self.assertEqual(saved_splits["test"], ["frz_10", "frz_11"])
+        self.assertEqual(set(saved_splits["train"]), {f"frz_{i}" for i in range(8)})
+
+        bad_frozen_path = os.path.join(self.tmp.name, "bad_frozen.json")
+        with open(bad_frozen_path, "w", encoding="utf-8") as f:
+            json.dump({"val": ["frz_8", "missing_id"], "test": ["frz_10"]}, f)
+        bad_argv = argv[:-1] + [bad_frozen_path]
+        with mock.patch.object(sys, "argv", bad_argv), mock.patch.object(
+            train_mod, "get_compute_device", return_value=torch.device("cpu")
+        ):
+            with self.assertRaises(ValueError):
+                train_mod.main()
+
+    def test_augment_ratio_cap_and_zero_slot_cap_behavioral(self) -> None:
+        mod_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "05_prioritize_and_augment.py",
+        )
+        spec = importlib.util.spec_from_file_location("prio_aug_test", mod_path)
+        aug_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(aug_mod)
+
+        db_path = os.path.join(self.tmp.name, "aug_cap.db")
+        init_db(db_path)
+        conn = get_connection(db_path)
+        try:
+            upsert_restaurants(conn, [{"place_id": "p_cap", "restaurant_name": "상한식당"}])
+            upsert_reviews(
+                conn,
+                [
+                    {"review_id": "c1", "place_id": "p_cap", "restaurant_name": "상한식당", "text": "맛이 아쉬웠습니다."},
+                    {"review_id": "c2", "place_id": "p_cap", "restaurant_name": "상한식당", "text": "맛이 조금 짰어요."},
+                ],
+            )
+            # taste/negative has real_cnt=2 (cap = 6); all other rare slots have real_cnt=0 (cap = 18)
+            upsert_review_labels(
+                conn,
+                [
+                    {
+                        "review_id": rid,
+                        "labels": {
+                            "taste": "negative",
+                            "portion": "positive",
+                            "price": "positive",
+                            "cleanliness": "positive",
+                            "atmosphere": "positive",
+                            "kindness": "positive",
+                        },
+                        "model": "gemma4:12b-it-qat",
+                        "selection_source": "random",
+                    }
+                    for rid in ("c1", "c2")
+                ],
+            )
+        finally:
+            conn.close()
+
+        recorded_slots = []
+
+        class _MockResp:
+            def __init__(self, content):
+                self._content = content
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"message": {"content": json.dumps(self._content, ensure_ascii=False)}}
+
+        def _fake_post(url, json=None, timeout=None):
+            prompt = json["messages"][0]["content"]
+            for asp in ASPECTS:
+                for lbl in ("negative", "mixed"):
+                    if f"'{asp}'" in prompt and f"반드시 '{lbl}'" in prompt:
+                        recorded_slots.append((asp, lbl))
+                        idx = len(recorded_slots)
+                        return _MockResp(
+                            {
+                                "text": f"유니크 합성 리뷰 번호 {idx}번 {asp} {lbl} 경험이었습니다.",
+                                "labels": {
+                                    a: (lbl if a == asp else "not_mentioned") for a in ASPECTS
+                                },
+                            }
+                        )
+            raise AssertionError(f"Unexpected prompt: {prompt}")
+
+        aug_out = os.path.join(self.tmp.name, "aug_cap.jsonl")
+        with mock.patch.object(
+            aug_mod, "_fetch_ollama_models", return_value={"gemma4:12b-it-qat"}
+        ), mock.patch.object(aug_mod.requests, "post", side_effect=_fake_post):
+            aug_mod.run_augment(
+                db_path=db_path,
+                augment_out=aug_out,
+                target_per_slot=50,
+                max_augment=500,
+                ollama_url="http://127.0.0.1:11434",
+                primary_model="gemma4:12b-it-qat",
+                fallback_model="gemma4:12b-it-qat",
+                synthetic_ratio_cap=3.0,
+                zero_slot_cap=18,
+            )
+
+        self.assertEqual(recorded_slots.count(("taste", "negative")), 6)
+        self.assertEqual(recorded_slots.count(("portion", "mixed")), 18)
+
+    def test_10_bin_ece_and_wording_in_report(self) -> None:
+        db_path = os.path.join(self.tmp.name, "ece_test.db")
+        init_db(db_path)
+        conn = get_connection(db_path)
+        try:
+            upsert_restaurants(conn, [{"place_id": "p_ece", "restaurant_name": "보정식당"}])
+            revs = [
+                {
+                    "review_id": f"e_{i}",
+                    "place_id": "p_ece",
+                    "restaurant_name": "보정식당",
+                    "text": f"테스트 리뷰 {i}",
+                }
+                for i in range(10)
+            ]
+            upsert_reviews(conn, revs)
+            upsert_review_labels(
+                conn,
+                [
+                    {
+                        "review_id": f"e_{i}",
+                        "labels": {a: "positive" for a in ASPECTS},
+                        "model": "gemma4:12b-it-qat",
+                        "selection_source": "random",
+                    }
+                    for i in range(10)
+                ],
+            )
+        finally:
+            conn.close()
+
+        model_dir = os.path.join(self.tmp.name, "ece_model")
+        os.makedirs(model_dir, exist_ok=True)
+        with open(os.path.join(model_dir, "model_config.json"), "w", encoding="utf-8") as f:
+            json.dump({"model_name": "beomi/KcELECTRA-base-v2022", "max_len": 32}, f)
+        with open(os.path.join(model_dir, "split_ids.json"), "w", encoding="utf-8") as f:
+            json.dump({"train": [], "val": [], "test": [f"e_{i}" for i in range(10)]}, f)
+        with open(os.path.join(model_dir, "best_electra_absa.pt"), "w", encoding="utf-8") as f:
+            f.write("stub")
+
+        class _DummyTok:
+            def __call__(self, texts, **kwargs):
+                bs = len(texts)
+                return {
+                    "input_ids": torch.ones((bs, 4), dtype=torch.long),
+                    "attention_mask": torch.ones((bs, 4), dtype=torch.long),
+                }
+
+        # Logits that yield exact p=1.0 on class 1 ('positive') -> all correct, bin 10 [0.9, 1.0], ece=0.0
+        # Wait: use p=[0, 20, -20, -20] vs p=[0, log(0.8/0.2), -20, -20] -> let's test p=0.80 -> ece=0.2000
+        class _CalModel(nn.Module):
+            def __init__(self, *args, **kwargs):
+                super().__init__()
+
+            def to(self, *args, **kwargs):
+                return self
+
+            def load_state_dict(self, *args, **kwargs):
+                return None
+
+            def eval(self):
+                return self
+
+            def forward(self, input_ids, attention_mask):
+                bs = input_ids.size(0)
+                # softmax([0, ln(4), -30, -30]) = [0.2, 0.8, ~0, ~0] -> conf=0.80, acc=1.0 -> ECE=0.2000
+                row = torch.tensor([[0.0, float(np.log(4.0)), -30.0, -30.0]], dtype=torch.float32)
+                return {a: row.expand(bs, 4) for a in ASPECTS}
+
+        ro = audit_mvp.get_readonly_connection(db_path)
+        try:
+            with mock.patch.object(
+                audit_mvp, "get_compute_device", return_value=torch.device("cpu")
+            ), mock.patch.object(
+                audit_mvp.AutoTokenizer, "from_pretrained", return_value=_DummyTok()
+            ), mock.patch.object(
+                audit_mvp, "MultiHeadElectraClassifier", _CalModel
+            ), mock.patch.object(
+                audit_mvp.torch, "load", return_value={}
+            ):
+                perf, _ = audit_mvp.audit_performance(ro, model_dir)
+            skipped_ld = audit_mvp.audit_learning_difficulty(
+                ro, {"skipped": True}, {}
+            )
+        finally:
+            ro.close()
+
+        self.assertAlmostEqual(perf["ece"], 0.2, places=4)
+        self.assertEqual(skipped_ld["curriculum_tradeoff_matrix"][-1]["performance"], "Evaluation skipped")
+
+        fake_report = {
+            "generated_at": "2026-12-15T00:00:00",
+            "db_path": db_path,
+            "run_metadata": {"checkpoint_hash": "abc", "split_sizes": {"train": 1, "val": 1, "test": 10}},
+            "dimensions": {
+                "consistency": {"passed": True, "schema_version": 2, "fk_violations": 0, "summary_mismatches": 0, "enum_violations": 0},
+                "contradiction": {"compared_reviews": 1, "teacher_student_disagreements": 0, "disagreement_rate": 0.0, "cue_contradictions": 0, "cue_contradiction_rate": 0.0, "top_aspect_disagreements": {}},
+                "error": {"orphan_reviews": 0, "empty_texts": 0, "short_texts_lt10": 0, "unmasked_pii_reviews": 0, "unmasked_pii_replies": 0, "checkpoint_valid": True},
+                "conflict": {"synthetic_in_db": 0, "duplicate_ids": 0, "stale_hash_mismatches": 0, "split_overlap": 0},
+                "performance": perf,
+                "freshness": {"data_freshness": {"labeled_stale": 0, "labeled_fresh": 10}, "runtime_versions": {"python": "3.12", "torch": "2.15"}, "methodology_currency_2026": []},
+                "value": {"restaurants_analyzed": 1, "restaurants_with_negative_or_mixed": 0, "confident_neg_mix_restaurants": 0, "confident_actionable_ratio": 0.0, "confidence_threshold": 0.7, "confident_neg_mix_restaurants_050": 0, "actionable_restaurant_ratio": 0.0, "aspect_mention_counts": {}, "top_risk_restaurants": []},
+                "efficiency": {"db_size_mb": 0.1, "reviews_per_restaurant": 10.0, "llm_sec_per_review": 2.0, "electra_reviews_per_sec": 100.0, "speedup_factor": 200.0, "prioritization_yield": {"mode": "none"}},
+                "learning_difficulty": skipped_ld,
+            },
+        }
+        md = audit_mvp._build_audit_markdown(fake_report, public_sanitized=True)
+        self.assertIn("ece=0.2000", md)
+        self.assertIn("`Mean MCC` averages per-aspect multiclass MCC", md)
+
+    def test_korean_educational_comments_preserved_in_public_repo(self) -> None:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if not os.path.isdir(os.path.join(root, "docs")):
+            self.skipTest("Korean comment guard applies only to public curriculum repo (docs/ present)")
+        expected_mins = {
+            "absa_common.py": 25,
+            "02_train_electra.py": 20,
+            "05_prioritize_and_augment.py": 16,
+            "07_audit_mvp.py": 33,
+        }
+        for fname, min_lines in expected_mins.items():
+            fpath = os.path.join(root, fname)
+            with open(fpath, "r", encoding="utf-8") as f:
+                kr_comments = sum(1 for line in f if re.search(r"#.*[가-힣]", line))
+            self.assertGreaterEqual(
+                kr_comments,
+                min_lines,
+                f"{fname} has only {kr_comments} Korean comment lines (expected >= {min_lines})",
+            )
 
 
 if __name__ == "__main__":

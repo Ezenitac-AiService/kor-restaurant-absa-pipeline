@@ -3,7 +3,7 @@
 > [!NOTE]
 > 공개 교안용으로 내부 운영 경로 및 세부 수집 이력을 제외한 집계 감사 리포트입니다.
 
-- **Generated At**: 2026-12-15T06:44:53+00:00
+- **Generated At**: 2026-12-15T07:04:15+00:00
 - **Database**: `data/absa.db` (17.22 MB)
 - **Run Metadata**: `checkpoint_hash=666df9e889e4`, `splits=(train=3422, val=322, test=323)`, `prio_yield=tracked_priority_score`, `readiness_tier=insufficient`
 
@@ -15,11 +15,11 @@
 | 2. Contradiction | teacher-student disagree=544/3917 (13.9%), holdout=61/323 (18.9%), cue_contradictions=216 |
 | 3. Error | orphans=0, empty=0, short(<10)=0, pii_rev=0, pii_rep=0 |
 | 4. Conflict | synthetic_in_db=0, dup_ids=0, stale_hash_mismatch=0, split_overlap=0 |
-| 5. Performance | test=323, macro_f1=0.5363 (present=0.6283), mcc=0.8322, bal_acc=68.52%, acc=95.77% |
+| 5. Performance | test=323, macro_f1=0.5363 (present=0.6283), mcc=0.8322, ece=0.0421, bal_acc=68.52%, acc=95.77% |
 | 6. Freshness (2026.12) | stale=6/3923, Python 3.12.16, PyTorch 2.15.0+cu132 |
 | 7. Value | 4/31 restaurants (12.9%) have conf>=0.70 actionable risk (ref conf>=0.50: 9/31, raw>=1: 24/31) |
-| 8. Efficiency | 57.95 rev/place, LLM 2.0s/rev vs KcELECTRA 426.4 rev/s (852.8x) |
-| 9. Learning Difficulty | slots<30=12, slots<100=12, code=6066 LOC (12 files) |
+| 8. Efficiency | 57.95 rev/place, LLM 2.0s/rev vs KcELECTRA 420.39 rev/s (840.8x) |
+| 9. Learning Difficulty | slots<30=12, slots<100=12, code=6083 LOC (12 files) |
 
 ## 2. Per-Aspect & Per-Class Performance (Held-Out Real Test Split)
 
@@ -32,7 +32,7 @@
 | atmosphere | 0.5619 | 0.9014 | 56.28% | 95.05% | 0.3333 (3, n<10) | 0.0000 (1, n<10) |
 | kindness | 0.6549 | 0.9461 | 89.54% | 97.83% | 0.6667 (4, n<10) | 0.0000 (0, n<10) |
 
-> Aggregation note: `Macro-F1` averages all 4 classes (including 0-support classes as `0.0`), whereas `Balanced Accuracy` averages recall only over classes present in `y_true`, and `MCC` is globally pooled and weighted toward majority-class agreement.
+> Aggregation note: `Macro-F1` averages all 4 classes (including 0-support classes as `0.0`), whereas `Balanced Accuracy` averages recall only over classes present in `y_true`, `Mean MCC` averages per-aspect multiclass MCC (each aspect's MCC is weighted toward majority-class agreement), and scalar `ece` uses 10 uniform bins `[0.0, 0.1), ..., [0.9, 1.0]` (separate from the 4-bin summary table below).
 
 ### Full 4-Class Breakdown (Support, Precision, Recall, F1)
 
@@ -70,4 +70,4 @@
 | 00_collect_naver.py | High (filter-chip + API interception) | High (Playwright network interception) | High (895 LOC, 23 CLI flags, Playwright listeners) | Instructor Appendix — exceeds beginner ceiling; keep for demo/reference |
 | absa_db.py + migrate | High (WAL, UPSERT, staleness tracking) | High (SQLite 3.53 WAL, no heavy ORM) | Medium-High (934 LOC repository, pure stdlib sqlite3) | Instructor-provided storage module; trainees learn SQLite patterns |
 | 01_label_ollama.py | High (Gemma 4 12B QAT + structured JSON) | High (local QAT LLM + fallback) | Low-Medium (328 LOC, clean REST + JSON schema) | Curriculum sweet spot (Core Lab; run on team RTX 3060 server) |
-| 02_train + 03_analyze | Macro-F1 0.5363, Bal-Acc 68.52%, Acc 95.77%, 426.4 rev/s (batch=64) | High (PyTorch 2.15 + native bf16 guard + KcELECTRA) | Low-Medium (253-244 LOC, standard PyTorch loop) | Curriculum sweet spot (Core Lab; runs on Ubuntu RTX 3060 CUDA 13.x / Ampere+ or CPU) |
+| 02_train + 03_analyze | Macro-F1 0.5363, Bal-Acc 68.52%, Acc 95.77%, 420.39 rev/s (batch=64) | High (PyTorch 2.15 + native bf16 guard + KcELECTRA) | Low-Medium (253-244 LOC, standard PyTorch loop) | Curriculum sweet spot (Core Lab; runs on Ubuntu RTX 3060 CUDA 13.x / Ampere+ or CPU) |

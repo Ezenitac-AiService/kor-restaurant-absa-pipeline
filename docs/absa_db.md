@@ -3,6 +3,7 @@
 # SQLite WAL 저장소 설계 (`absa_db.py`)
 
 ## 1. 이 모듈은 왜 필요할까? (배경과 역할)
+
 초기 MVP에서는 수집한 리뷰를 CSV/JSONL 파일에 계속 이어 붙이거나 통째로 다시 썼습니다. 하지만 데이터가 수천 건으로 늘어나면:
 1. 매번 파일 전체를 읽고 다시 쓰는 **속도 병목**이 생기고,
 2. 이미 수집한 매장의 영업시간·리뷰 수가 바뀌었을 때 **부분 갱신**이 어려우며,
@@ -99,6 +100,7 @@ stateDiagram-v2
 ---
 
 ## 5. 동작 확인 예시
+
 ```bash
 # DB 초기화 및 상태 확인
 uv run python -c "import absa_db as db; db.init_db('data/absa.db'); c = db.get_connection('data/absa.db'); print(db.get_db_stats(c)); c.close()"
@@ -107,6 +109,7 @@ uv run python -c "import absa_db as db; db.init_db('data/absa.db'); c = db.get_c
 ---
 
 ## 6. 자주 하는 실수 & FAQ
+
 - **Q. `00`이나 `01`을 실행하는 동안 DB 연결을 계속 열어두나요?**
   - 아니요! Playwright 브라우저 대기나 Ollama HTTP 응답 대기 시간에는 DB 연결을 닫아두고, 데이터를 저장할 때만 짧게 열어 원자적으로 커밋합니다.
 

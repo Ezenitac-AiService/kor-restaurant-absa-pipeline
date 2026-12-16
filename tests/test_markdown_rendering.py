@@ -203,20 +203,38 @@ def audit_markdown_file(path: Path) -> list[RenderingDefect]:
             _flush_table()
     _flush_table()
 
-    # 4. Check README.md restored IMPORTANT callout block (FR-008)
+    # 4. Check README.md IMPORTANT callout block (legal notice) & purpose section
     if path.name == "README.md" and path.parent == CURRICULUM_ROOT:
         purpose_idx = next(
             (i for i, l in enumerate(lines) if "교안의 목적과 목표 범위" in l),
             None,
         )
-        if purpose_idx is None or purpose_idx == 0 or "[!IMPORTANT]" not in lines[purpose_idx - 1]:
+        legal_idx = next(
+            (i for i, l in enumerate(lines) if "교육·연구 목적 및 법적 준수 안내" in l),
+            None,
+        )
+        if purpose_idx is None or legal_idx is None or legal_idx == 0 or "[!IMPORTANT]" not in lines[legal_idx - 1]:
             defects.append(
                 RenderingDefect(
                     rel,
-                    (purpose_idx + 1) if purpose_idx is not None else 1,
+                    (legal_idx + 1) if legal_idx is not None else 1,
                     "broken_callout",
-                    "Missing > [!IMPORTANT] callout on 교안의 목적과 목표 범위",
+                    "README.md missing purpose section or legal [!IMPORTANT] callout",
                 )
+            )
+
+    # 4b. Check tight headings (ATX heading outside fenced code block followed by non-blank line)
+    in_code = False
+    for idx, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        if idx < len(lines) and re.match(r"^#{1,6}\s+", stripped) and lines[idx].strip() != "":
+            defects.append(
+                RenderingDefect(rel, idx, "tight_heading", stripped[:120])
             )
 
     # 5. Check relative file links and heading anchors

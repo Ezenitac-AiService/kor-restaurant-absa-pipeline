@@ -3,6 +3,7 @@
 # 7단계: 9대 관점 MVP 종합 감사 (`07_audit_mvp.py`)
 
 ## 1. 이 모듈은 왜 필요할까? (배경과 역할)
+
 모델 학습이 끝나고 `"정확도 95%!"`가 나왔다고 해서 프로젝트가 끝난 것이 아닙니다.
 실제로 데이터 누수는 없는지, 드문 클래스(`negative`, `mixed`) 성능은 괜찮은지, 최신(2026년 12월) 방법론에 맞는지, 그리고 **훈련생 교안으로 쓰기에 코드가 너무 어렵지는 않은지**까지 종합적으로 점검해야 합니다.
 `07_audit_mvp.py`는 운영 DB를 전혀 건드리지 않는 **읽기 전용(`mode=ro`) 9대 관점 감사 도구**입니다.
@@ -51,11 +52,14 @@ flowchart TD
 | 9 | **학습 난이도 (`Learning Difficulty`)** | ML 클래스 불균형 + 파이썬 AST 코드 복잡도 + **성능×최신성×교안 난이도 3자 절충표** |
 
 > [!NOTE]
-> 최신 감사(`audit_report.md`)에서는 `holdout` 불일치율(`18.9%`), `conf >= 0.70` 위험 매장(`4/31곳`, `12.9%`; `conf >= 0.50` 참고치 `9/31곳`), 그리고 희소 슬롯 부족(`slots<30 = 12`, `readiness_tier = insufficient`)이 함께 진단됩니다. 평가의 좋은 점·한계점 및 단계별 개선 가이드는 [8단계 추론 모드 비교 (`08_compare_think_mode.md`)](08_compare_think_mode.md)를 참고하세요.
+> 최신 감사(`audit_report.md`)에서는 `holdout` 불일치율(`18.9%`), `conf >= 0.70` 위험 매장(`4/31곳`, `12.9%`; `conf >= 0.50` 참고치 `9/31곳`), 희소 슬롯 부족(`slots<30 = 12`, `readiness_tier = insufficient`)이 함께 진단됩니다.
+>
+> 평가의 한계점 및 단계별 개선 가이드는 [8단계 추론 모드 비교 (`08_compare_think_mode.md`)](08_compare_think_mode.md)를 참고하세요.
 
 ---
 
 ## 4. 실행 예시
+
 ```bash
 # 전체 9대 관점 감사 + 하드샘플(불일치/저신뢰 경계) 추출
 uv run 07_audit_mvp.py --db data/absa.db --model-dir outputs/model --analysis-dir outputs/analysis --output-dir outputs/audit
@@ -67,6 +71,7 @@ uv run 07_audit_mvp.py --db data/absa.db --skip-model-eval
 ---
 
 ## 5. 자주 하는 실수 & FAQ
+
 - **Q. 감사 실행 중 실수로 DB가 수정될 위험은 없나요?**
   - `file:<path>?mode=ro` URI 모드로 열기 때문에 SQLite 엔진 차원에서 쓰기(`INSERT`/`UPDATE`/`DELETE`)가 물리적으로 차단됩니다.
 

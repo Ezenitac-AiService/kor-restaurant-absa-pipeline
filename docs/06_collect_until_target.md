@@ -3,6 +3,7 @@
 # 6단계: 목표 달성 자동 루프 오케스트레이터 (`06_collect_until_target.py`)
 
 ## 1. 이 모듈은 왜 필요할까? (배경과 역할)
+
 데이터 수집(`00`) → 우선 선별(`05`) → 라벨링(`01`) → 분포 진단(`04`)을 매번 사람이 손으로 반복 실행하는 것은 번거롭습니다.
 `06_collect_until_target.py`는 18개 핵심 슬롯(`not_mentioned`/`positive`/`negative`)의 최소 표본 수가 목표치(`--target-min-class`)에 도달하거나 상한(`--max-total-reviews`, `--max-iterations`)에 닿을 때까지 **파이프라인을 자동으로 반복 제어**하는 지휘자 스크립트입니다.
 
@@ -54,6 +55,7 @@ flowchart TD
 ---
 
 ## 5. 실행 예시
+
 ```bash
 uv run 06_collect_until_target.py \
   --db data/absa.db \
@@ -65,6 +67,7 @@ uv run 06_collect_until_target.py \
 ---
 
 ## 6. 자주 하는 실수 & FAQ
+
 - **Q. 루프가 중간에 차단(`exit 2`)으로 멈추면 처음부터 다시 해야 하나요?**
   - 아니요! 이미 수집·라벨링된 데이터는 SQLite에 커밋되어 있으므로, 쿨다운 이후 동일 명령을 다시 실행하면 이어서 진행됩니다.
 

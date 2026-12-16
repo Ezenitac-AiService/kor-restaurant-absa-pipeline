@@ -3,6 +3,7 @@
 # 3단계: 버전·증분 추론 및 리포트 (`03_analyze_reviews.py`)
 
 ## 1. 이 모듈은 왜 필요할까? (배경과 역할)
+
 2단계에서 모델을 학습했다면, 이제 라벨링되지 않은 나머지 수천 건의 리뷰까지 포함해 **전체 매장 리뷰를 분석하고 매장별 요약 리포트**를 만들어야 합니다.
 또한 나중에 리뷰가 새로 수집되었을 때, 모델이 같다면 **신규/변경(`is_stale=1`) 리뷰만 추가 추론**(`--incremental`)하고 기존 예측과 합쳐 리포트를 다시 만들 수 있어야 효율적입니다.
 
@@ -57,6 +58,7 @@ flowchart TD
 ---
 
 ## 5. 실행 예시
+
 ```bash
 # 전체 리뷰 분석 (새 run_id)
 uv run 03_analyze_reviews.py --db data/absa.db --model-dir outputs/model --output-dir outputs/analysis
@@ -68,6 +70,7 @@ uv run 03_analyze_reviews.py --db data/absa.db --model-dir outputs/model --outpu
 ---
 
 ## 6. 자주 하는 실수 & FAQ
+
 - **Q. `--incremental`을 줬는데 `reviews_to_score=0`으로 나옵니다.**
   - 이미 해당 모델 체크포인트로 모든 리뷰가 최신 상태로 분석되었다는 뜻이며, 요약 리포트는 기존 DB 예측을 읽어 정상 생성됩니다.
 

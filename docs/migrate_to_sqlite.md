@@ -3,6 +3,7 @@
 # 샘플 적재 및 데이터 이관 (`migrate_to_sqlite.py`)
 
 ## 1. 이 모듈은 왜 필요할까? (배경과 역할)
+
 훈련생이 GitHub 저장소를 처음 클론하면 `data/absa.db`가 비어 있습니다. 크롤링(`00`)을 바로 돌리지 않고도 전체 파이프라인을 안전하게 실습하려면 가상 샘플(`data/sample_reviews.csv`)을 DB에 넣어야 합니다.
 또한 기존 MVP에서 모은 JSONL 파일(`raw_places.jsonl`, `raw_reviews.jsonl`, `labeled_reviews.jsonl`)을 중복 없이 DB로 옮기거나, 반대로 DB 내용을 CSV/JSONL로 꺼낼 때도 이 스크립트를 사용합니다.
 
@@ -43,6 +44,7 @@ flowchart LR
 ---
 
 ## 5. 실행 예시 및 예상 출력
+
 ```bash
 # 1) 훈련생 실습용: 가상 샘플 60건 적재
 uv run migrate_to_sqlite.py --sample-csv data/sample_reviews.csv
@@ -55,6 +57,7 @@ uv run migrate_to_sqlite.py --db data/absa.db --export labeled_reviews --export-
 ---
 
 ## 6. 자주 하는 실수 & FAQ
+
 - **Q. `--sample-csv`를 두 번 실행하면 리뷰가 120건으로 늘어나나요?**
   - 아니요! `review_id` 기본키 기반 `UPSERT`이므로 몇 번을 실행해도 60건 그대로 유지됩니다.
 

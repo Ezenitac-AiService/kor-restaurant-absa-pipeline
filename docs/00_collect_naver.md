@@ -4,9 +4,14 @@
 
 > [!WARNING]
 > **강사 시연·참고 부록 및 법적 준수 고지 (무단 자동 수집 금지)**
-> 본 모듈은 Playwright 네트워크 인터셉션 패턴을 이해하기 위한 **강사 시연·참고용 부록**입니다. 네이버 등 대상 플랫폼의 이용약관은 CAPTCHA/로그인 벽 우회 여부와 무관하게 **사전 허락 없는 매크로·로봇·스크래퍼 등 자동화 수단을 통한 수집 시도 자체를 금지**하며, 국내 민사 판례에서도 무단 크롤링 DB에 대한 손해배상 및 데이터 삭제 명령이 내려진 바 있습니다. 따라서 허락 없이 실서비스를 대상으로 실행해서는 안 되며, 안전한 실습에는 `migrate_to_sqlite.py --sample-csv data/sample_reviews.csv`만 사용하세요.
+> 본 모듈은 Playwright 네트워크 인터셉션 패턴을 이해하기 위한 **강사 시연·참고용 부록**입니다. 네이버 등 대상 플랫폼의 이용약관은 CAPTCHA/로그인 벽 우회 여부와 무관하게 **사전 허락 없는 자동화 수단을 통한 수집 시도 자체를 금지**합니다.
+>
+> 국내 판례에서도 형사 사건은 무죄로 확정되었으나(대법원 2022.5.12. 선고 `2021도1533`), 민사 사건에서는 부정경쟁행위 및 손해배상 책임이 인정되었습니다(서울고법 `2021나2034740`).
+>
+> 실제 리뷰를 외부 LLM으로 전송할 때는 개인정보보호법 준수 여부를 검토해야 하며, 안전한 실습에는 `migrate_to_sqlite.py --sample-csv data/sample_reviews.csv`만 사용하세요.
 
 ## 1. 이 모듈은 왜 필요할까? (배경과 역할)
+
 현대 웹 서비스는 HTML에 리뷰를 미리 그려두지 않고 브라우저가 백그라운드에서 **GraphQL/JSON API**를 호출해 화면을 채웁니다.
 따라서 CSS 선택자만 긁는 방식은 HTML 구조가 조금만 바뀌어도 깨집니다. `00_collect_naver.py`는 브라우저의 네트워크 응답을 직접 가로채(<strong>API 인터셉션</strong>) 깨끗한 JSON 데이터를 얻고, **2단계 수집**(Phase A: 매장 ID 확보 → Phase B: 리뷰 수집)과 **예의 바른 속도 제한**을 결합한 수집기입니다.
 
@@ -84,6 +89,7 @@ stateDiagram-v2
 ---
 
 ## 5. 실행 예시
+
 ```bash
 # 사전 준비: Chromium 설치
 uv run playwright install chromium
@@ -98,6 +104,7 @@ uv run 00_collect_naver.py --stage reviews-only --sort latest --max-restaurants 
 ---
 
 ## 6. 자주 하는 실수 & FAQ
+
 - **Q. `Executable doesn't exist` 오류가 납니다.**
   - `uv run playwright install chromium`을 먼저 실행해 주세요.
 - **Q. `--overwrite`를 주면 기존에 라벨링한 데이터도 날아가나요?**

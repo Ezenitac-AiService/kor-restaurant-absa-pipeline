@@ -3,6 +3,7 @@
 # 1단계: Gemma 4 구조화 실버 라벨링 (`01_label_ollama.py`)
 
 ## 1. 이 모듈은 왜 필요할까? (배경과 역할)
+
 리뷰 1,600건을 사람이 직접 읽고 6개 속성 × 4클래스로 라벨링하려면 며칠이 걸립니다.
 대신 로컬 GPU(RTX 3060 12GB)에서 **Gemma 4 12B QAT** 모델을 **교사**(Teacher)로 사용해 초기 정답지(실버 라벨)를 자동 생성합니다. 이때 LLM이 자유 문장으로 답하면 파싱이 깨지므로 Ollama의 **Structured JSON Schema** 기능으로 출력 형식을 100% 고정합니다.
 
@@ -61,6 +62,7 @@ flowchart TD
 ---
 
 ## 5. 실행 예시 및 예상 출력
+
 ```bash
 # 1) 기본 고속 실버 라벨링 (think=false, ~2초/건)
 uv run 01_label_ollama.py --db data/absa.db --limit 60
@@ -76,6 +78,7 @@ uv run 01_label_ollama.py --db data/absa.db --think --overwrite --ids-file outpu
 ---
 
 ## 6. 자주 하는 실수 & FAQ
+
 - **Q. Ollama 연결 거부(`ConnectionRefusedError`)가 뜹니다.**
   - 별도 터미널이나 서비스에서 `ollama serve`가 실행 중인지, `ollama list`에 `gemma4:12b-it-qat`이 있는지 확인하세요. (팀 공용 서버에는 `gemma4:12b-it-qat`이 기본 설치되어 있으며, `e4b` 폴백은 로컬에 `gemma4:e4b-it-qat`이 설치된 경우에만 동작합니다.)
 

@@ -3,6 +3,7 @@
 # 공통 모듈 및 6-Head 모델 (`absa_common.py`)
 
 ## 1. 이 모듈은 왜 필요할까? (배경과 역할)
+
 여러 파이프라인 스크립트(`00`~`07`)가 각자 따로 속성 이름(`taste`, `portion`...)이나 라벨 이름(`positive`, `negative`...)을 정의하면 오타 하나만으로 학습과 추론이 어긋납니다.
 `absa_common.py`는 프로젝트 전체가 공유하는 **단일 기준**(공통 상수 · 개인정보 마스킹 · 데이터 분할 · PyTorch 모델 정의)을 한곳에 모아둔 핵심 기반 파일입니다.
 
@@ -93,6 +94,7 @@ uv run python -c "import absa_common as c; print(c.ASPECTS, c.LABELS)"
 ---
 
 ## 6. 자주 하는 실수 & FAQ
+
 - **Q. `save_json(data, path)` 순서로 호출했더니 `TypeError`가 납니다.**
   - `save_json(path, data)` 순서입니다! 경로가 첫 번째 인자입니다.
 - **Q. 왜 `KcELECTRA`를 쓰나요?**

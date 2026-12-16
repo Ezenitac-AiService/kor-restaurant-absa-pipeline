@@ -3,6 +3,7 @@
 # 2단계: KcELECTRA 파인튜닝 (`02_train_electra.py`)
 
 ## 1. 이 모듈은 왜 필요할까? (배경과 역할)
+
 1단계의 Gemma 4 12B 모델은 똑똑하지만 1건씩 순차 추론 시 시간이 오래 걸려, 정제 후 `5,505`건을 모두 분석하려면 수 시간이 필요합니다.
 반면 경량 인코더(**KcELECTRA-base-v2022**, 교안 기준선 `666df9e889e4` 재현성 유지를 위해 고정)를 1단계 실버 라벨로 파인튜닝(지식 증류)하면 배치 추론 시 순차 LLM 대비 **수백 배** 빠르게 수천 건을 몇 초 만에 분석할 수 있습니다(측정 조건 상이).
 
@@ -59,11 +60,13 @@ flowchart LR
    - RTX 3060(Ampere, Compute Capability 8.6)에서는 `torch.bfloat16` AMP로 속도와 메모리를 절약합니다.
 3. **3단계: 최적 체크포인트 저장 및 `Macro-F1`·`MCC`·`Balanced Accuracy` 평가**
    - `outputs/model/best_electra_absa.pt`와 `model_config.json`, `split_ids.json`, `eval_report.json`을 저장하고, **Macro-F1**, **다중 클래스 MCC**, **Balanced Accuracy**(클래스별 재현율 평균)를 함께 출력합니다.
-   - 최신 실행(고정 홀드아웃 `323건`, `--frozen-splits --class-weights --seed 42`)에서 **4클래스 `Macro-F1` `0.5363`** (등장 클래스 기준(present-only) `0.6283`), <strong>`Balanced Accuracy` `68.52%`</strong>, **Mean `MCC` `0.8322`**(속성별 다중클래스 MCC 평균 시 희소 클래스가 묻힘, `Accuracy` `95.77%`, 10-bin `ECE` `0.0421`)가 관찰되었으며, `021` 이전 동일 분할(`0.6197`) 대비 변화와 `--class-weights` 미사용(`ECE=0.0139`) 트레이드오프는 [README 평가 요약](../README.md#3-mvp-실증-및-9대-관점-감사-성과) 및 [8단계 추론 비교 문서](08_compare_think_mode.md)를 참고하세요.
+   - 최신 실행(고정 홀드아웃 `323건`, `--frozen-splits --class-weights --seed 42`)에서는 **4클래스 `Macro-F1` `0.5363`**(등장 클래스 기준(present-only) `0.6283`), <strong>`Balanced Accuracy` `68.52%`</strong>가 관찰되었습니다.
+   - 함께 기록된 **Mean `MCC` `0.8322`**(속성별 다중클래스 MCC 평균 시 희소 클래스가 묻힘), `Accuracy` `95.77%`, 10-bin `ECE` `0.0421` 및 `021` 이전(`0.6197`) 대비 변화는 [README 평가 요약](../README.md#3-mvp-실증-및-9대-관점-감사-성과)와 [8단계 추론 비교 문서](08_compare_think_mode.md)를 참고하세요.
 
 ---
 
 ## 5. 실행 예시
+
 ```bash
 # 기본 학습
 uv run 02_train_electra.py --db data/absa.db --epochs 10 --class-weights
@@ -75,6 +78,7 @@ uv run 02_train_electra.py --db data/absa.db --augment-input outputs/augmented_r
 ---
 
 ## 6. 자주 하는 실수 & FAQ
+
 - **Q. `CUDA out of memory`가 발생합니다.**
   - 공용 팀 서버에서 다른 팀원이 `gemma4:12b-it-qat`을 사용 중일 수 있으므로 `ollama stop`으로 남의 모델을 내리지 말고 `--batch-size 8` 또는 `--batch-size 16`으로 낮추거나 학습 시간대를 조율하세요. (`nvidia-smi`로 여유 VRAM 확인 가능)
 
